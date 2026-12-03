@@ -8,9 +8,9 @@ using UnityEngine.AddressableAssets;
 
 namespace Frameworks.Scripts.Core.Bootstrap
 {
-    public class ConfigService: Singleton<ConfigService>
+    public class ConfigLoader
     {
-        public async Task<T> LoadConfigFromAsset<T>(
+        public static async Task<T> LoadConfigFromAsset<T>(
             string configPath, 
             CancellationToken cancellationToken = default
         ) where T : class
@@ -24,12 +24,12 @@ namespace Frameworks.Scripts.Core.Bootstrap
             return configObject ?? throw new Exception($"Failed to deserialize config JSON at path: {configPath}");
         }
         
-        public async Task<T> LoadConfigFromServer<T>(
+        public static async Task<T> LoadConfigFromServer<T>(
             string configUrl, 
             CancellationToken cancellationToken = default
             ) where T : class
         {
-            return await RestApiClient.GetAsync<T>(configUrl, cancellationToken: cancellationToken);
+            return await RestApiClient.Instance.GetAsync<T>(configUrl, cancellationToken: cancellationToken);
         }
     }
 }

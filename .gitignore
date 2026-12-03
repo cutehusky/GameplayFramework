@@ -186,3 +186,11 @@ crashlytics-build.properties
 /[Aa]ssets/[Ss]treamingAssets/aa.meta
 /[Aa]ssets/[Ss]treamingAssets/aa/*
 
+# Locally imported Unity plugins
+/[Aa]ssets/Plugins/
+/[Aa]ssets/Plugins.meta
+
+# Local Docker credentials; keep the shareable example tracked.
+.env
+.env.*
+!.env.example

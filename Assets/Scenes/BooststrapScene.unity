@@ -565,13 +565,14 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::Core.UI.UIManager
   entryPage: {fileID: 6849788141079837425, guid: 5356a4648dd178e42b8b65dec61652e5, type: 3}
   pageRegistry:
-  - key: Page2
+  - key: LoginPage
     address:
-      m_AssetGUID: aca39911ab9056744aa1294f66fcc455
+      m_AssetGUID: 64d0d22d29343d24d81f0be91ea19420
       m_SubObjectName: 
       m_SubObjectType: 
       m_SubObjectGUID: 
-      m_EditorAssetChanged: 1
+      m_EditorAssetChanged: 0
+    prefab: {fileID: 0}
   canvas: {fileID: 1101688449}
   eventSystem: {fileID: 1872934502}
 --- !u!4 &1183042740

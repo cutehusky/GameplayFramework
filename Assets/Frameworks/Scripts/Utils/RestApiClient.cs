@@ -4,14 +4,34 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+using JetBrains.Annotations;
 using UnityEngine;
 using UnityEngine.Networking;
 
 namespace Frameworks.Scripts.Utils
 {
-    public static class RestApiClient
+    public class RestApiClient: Singleton<RestApiClient>
     {
-        public static async UniTask<TResponse> GetAsync<TResponse>(
+        [CanBeNull] 
+        private Uri BaseUrl { get; }
+
+        [CanBeNull] 
+        private Dictionary<string, string> DefaultHeaders { get; }
+        public RestApiClient(
+            string baseUrl,
+            Dictionary<string, string> defaultHeaders = null
+        )
+        {
+            BaseUrl = new Uri(baseUrl);
+            DefaultHeaders = defaultHeaders;
+        }
+
+        public RestApiClient()
+        {
+            BaseUrl = null;
+        }
+
+        public async UniTask<TResponse> GetAsync<TResponse>(
             string url, 
             Dictionary<string, string> pathParams = null,
             Dictionary<string, string> queryParams = null,
@@ -22,7 +42,7 @@ namespace Frameworks.Scripts.Utils
             return await SendWithoutBodyAsync<TResponse>(url, UnityWebRequest.kHttpVerbGET, pathParams, queryParams, headers, cancellationToken);
         }
         
-        public static async UniTask<TResponse> DeleteAsync<TResponse>(
+        public  async UniTask<TResponse> DeleteAsync<TResponse>(
             string url, 
             Dictionary<string, string> pathParams = null,
             Dictionary<string, string> queryParams = null,
@@ -33,7 +53,7 @@ namespace Frameworks.Scripts.Utils
         }
         
         
-        private static async UniTask<TResponse> SendWithoutBodyAsync<TResponse>(
+        private  async UniTask<TResponse> SendWithoutBodyAsync<TResponse>(
             string url, 
             string method,
             Dictionary<string, string> pathParams = null,
@@ -47,8 +67,17 @@ namespace Frameworks.Scripts.Utils
             return await SendRequestAsync<TResponse>(request, headers, cancellationToken);
         }
 
-        private static string BuildRequestUrl(string url, Dictionary<string, string> pathParams, Dictionary<string, string> queryParams)
+        private  string BuildRequestUrl(string url, Dictionary<string, string> pathParams, Dictionary<string, string> queryParams)
         {
+            if (!url.StartsWith("http://") && !url.StartsWith("https://"))
+            {
+                if (BaseUrl == null)
+                {
+                    throw new InvalidOperationException("BaseUrl is not set. Please provide a full URL or set the BaseUrl in the RestApiClient constructor.");
+                }
+                url = new Uri(BaseUrl, url).ToString();
+            }
+            
             if (pathParams != null)
             {
                 url = pathParams.Aggregate(url, (current, param) => current.Replace($"{{{param.Key}}}", Uri.EscapeDataString(param.Value)));
@@ -69,7 +98,7 @@ namespace Frameworks.Scripts.Utils
             return url;
         }
 
-        public static async UniTask<TResponse> PostAsync<TRequest, TResponse>(
+        public  async UniTask<TResponse> PostAsync<TRequest, TResponse>(
             string url, 
             TRequest payload,
             Dictionary<string, string> pathParams = null,
@@ -80,7 +109,7 @@ namespace Frameworks.Scripts.Utils
             return await SendWithBodyAsync<TRequest, TResponse>(url, UnityWebRequest.kHttpVerbPOST, payload, pathParams, queryParams, headers, cancellationToken);
         }
         
-        public static async UniTask<TResponse> QueryAsync<TRequest, TResponse>(
+        public  async UniTask<TResponse> QueryAsync<TRequest, TResponse>(
             string url, 
             TRequest payload,
             Dictionary<string, string> pathParams = null,
@@ -91,7 +120,7 @@ namespace Frameworks.Scripts.Utils
             return await SendWithBodyAsync<TRequest, TResponse>(url, "QUERY", payload, pathParams, queryParams, headers, cancellationToken);
         }
         
-        public static async UniTask<TResponse> PutAsync<TRequest, TResponse>(
+        public  async UniTask<TResponse> PutAsync<TRequest, TResponse>(
             string url, 
             TRequest payload,
             Dictionary<string, string> pathParams = null,
@@ -102,7 +131,7 @@ namespace Frameworks.Scripts.Utils
             return await SendWithBodyAsync<TRequest, TResponse>(url, UnityWebRequest.kHttpVerbPUT, payload, pathParams, queryParams, headers, cancellationToken);
         }
         
-        public static async UniTask<TResponse> DeleteAsync<TRequest, TResponse>(
+        public  async UniTask<TResponse> DeleteAsync<TRequest, TResponse>(
             string url, 
             TRequest payload,
             Dictionary<string, string> pathParams = null,
@@ -113,7 +142,7 @@ namespace Frameworks.Scripts.Utils
             return await SendWithBodyAsync<TRequest, TResponse>(url, UnityWebRequest.kHttpVerbDELETE, payload, pathParams, queryParams, headers, cancellationToken);
         }
         
-        public static async UniTask<TResponse> PatchAsync<TRequest, TResponse>(
+        public  async UniTask<TResponse> PatchAsync<TRequest, TResponse>(
             string url, 
             TRequest payload,
             Dictionary<string, string> pathParams = null,
@@ -124,7 +153,7 @@ namespace Frameworks.Scripts.Utils
             return await SendWithBodyAsync<TRequest, TResponse>(url, "PATCH", payload, pathParams, queryParams, headers, cancellationToken);
         }
         
-        private static async UniTask<TResponse> SendWithBodyAsync<TRequest, TResponse>(
+        private  async UniTask<TResponse> SendWithBodyAsync<TRequest, TResponse>(
             string url, 
             string method,
             TRequest payload,
@@ -145,7 +174,7 @@ namespace Frameworks.Scripts.Utils
             return await SendRequestAsync<TResponse>(request, headers, cancellationToken);
         }
 
-        private static async UniTask<TResponse> SendRequestAsync<TResponse>(
+        protected virtual async UniTask<TResponse> SendRequestAsync<TResponse>(
             UnityWebRequest request,
             Dictionary<string, string> headers = null,
             CancellationToken cancellationToken = default
@@ -158,17 +187,47 @@ namespace Frameworks.Scripts.Utils
                     request.SetRequestHeader(header.Key, header.Value);
                 }
             }
-            // Send the request and await completion without blocking the main thread
-            await request.SendWebRequest().WithCancellation(cancellationToken);
+            if (DefaultHeaders != null)
+            {
+                foreach (var header in DefaultHeaders)
+                {
+                    request.SetRequestHeader(header.Key, header.Value);
+                }
+            }
+            request.downloadHandler ??= new DownloadHandlerBuffer();
+            try
+            {
+                await request.SendWebRequest().WithCancellation(cancellationToken);
+            }
+            catch (UnityWebRequestException ex)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new RestApiException(
+                    $"API request failed [{request.responseCode}]: {request.error}",
+                    request.responseCode, request.downloadHandler?.text, request.method,
+                    request.url, request.result, ex);
+            }
             if (request.result != UnityWebRequest.Result.Success)
             {
-                throw new Exception($"API Error [{request.responseCode}]: {request.error}\n{request.downloadHandler.text}");
+                throw new RestApiException(
+                    $"API request failed [{request.responseCode}]: {request.error}",
+                    request.responseCode, request.downloadHandler?.text, request.method,
+                    request.url, request.result);
             }
 
             var responseJson = request.downloadHandler.text;
         
-            return JsonUtility.FromJson<TResponse>(responseJson);
-            // Or with Newtonsoft: return JsonConvert.DeserializeObject<TResponse>(responseJson);
+            try
+            {
+                return JsonUtility.FromJson<TResponse>(responseJson);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new RestApiException(
+                    "API response could not be deserialized.", request.responseCode,
+                    responseJson, request.method, request.url,
+                    UnityWebRequest.Result.DataProcessingError, ex);
+            }
         }
     }
 }

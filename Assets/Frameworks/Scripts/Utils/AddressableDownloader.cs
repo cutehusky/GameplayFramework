@@ -56,7 +56,7 @@ namespace Frameworks.Scripts.Utils
             await DownloadWithProgressInternal(locations, onProgress, cancellationToken);
         }
 
-        public static async UniTask<List<PendingDownloadItem>> GetMissingBundlesAsync(
+        private static async UniTask<List<PendingDownloadItem>> GetMissingBundlesAsync(
             IEnumerable<IResourceLocation> locations,
             CancellationToken cancellationToken = default)
         {
@@ -125,7 +125,8 @@ namespace Frameworks.Scripts.Utils
         
         public static async UniTask DownloadWithProgress(
             Action<float, long, long> onProgress,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken = default,
+            Func<long, UniTask<bool>> confirmDownload = null
         )
         {
             var allKeys = new List<object>();
@@ -136,29 +137,77 @@ namespace Frameworks.Scripts.Utils
 
             if (allKeys.Count == 0) 
                 return;
-            await DownloadWithProgressInternal(allKeys, onProgress, cancellationToken);
+            await DownloadWithProgressInternal(allKeys, onProgress, cancellationToken, confirmDownload);
         }
         
-        private static async UniTask DownloadWithProgressInternal(
+        public static async UniTask<long> GetDownloadSizeAsync(
+            CancellationToken cancellationToken = default
+        )
+        {
+            var allKeys = new List<object>();
+            foreach (var locator in Addressables.ResourceLocators)
+            {
+                allKeys.AddRange(locator.Keys);
+            }
+
+            if (allKeys.Count == 0)
+                return 0;
+            return await GetDownloadSizeAsyncInternal(allKeys, cancellationToken);
+        }
+
+        public static async UniTask<long> GetDownloadSizeAsync(
+            IList<string> keys,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return await GetDownloadSizeAsyncInternal(keys, cancellationToken);
+        }
+
+        private static async UniTask<long> GetDownloadSizeAsyncInternal(
             IEnumerable keys,
-            Action<float, long, long> onProgress,
             CancellationToken cancellationToken = default
         )
         {
             AsyncOperationHandle<long> sizeHandle = default;
-            AsyncOperationHandle downloadHandle = default;
             try
             {
-                // 1. Optional: Check total download size first
                 sizeHandle = Addressables.GetDownloadSizeAsync(keys);
                 await sizeHandle.WithCancellation(cancellationToken);
                 var totalBytes = sizeHandle.Result;
-                if (totalBytes <= 0)
+                return totalBytes;
+            }
+            finally
+            {
+                if (sizeHandle.IsValid())
                 {
-                    onProgress?.Invoke(1f, 0, 0);
-                    Debug.Log("[Addressables] No download needed, all assets are already cached.");
-                    return;
+                    Addressables.Release(sizeHandle);
                 }
+            }
+        }
+
+        private static async UniTask DownloadWithProgressInternal(
+            IEnumerable keys,
+            Action<float, long, long> onProgress,
+            CancellationToken cancellationToken = default,
+            Func<long, UniTask<bool>> confirmDownload = null
+        )
+        {
+            var totalBytes = await GetDownloadSizeAsyncInternal(keys, cancellationToken);
+            if (totalBytes <= 0)
+            {
+                onProgress?.Invoke(1f, 0, 0);
+                Debug.Log("[Addressables] No download needed, all assets are already cached.");
+                return;
+            }
+
+            if (confirmDownload != null &&
+                !await confirmDownload(totalBytes).AttachExternalCancellation(cancellationToken))
+                return;
+
+            cancellationToken.ThrowIfCancellationRequested();
+            AsyncOperationHandle downloadHandle = default;
+            try
+            {
                 downloadHandle = Addressables.DownloadDependenciesAsync(keys, Addressables.MergeMode.Union);
                 while (!downloadHandle.IsDone)
                 {
@@ -176,11 +225,6 @@ namespace Frameworks.Scripts.Utils
             }
             finally
             {
-                if (sizeHandle.IsValid())
-                {
-                    Addressables.Release(sizeHandle);
-                }
-
                 if (downloadHandle.IsValid())
                 {
                     Addressables.Release(downloadHandle);

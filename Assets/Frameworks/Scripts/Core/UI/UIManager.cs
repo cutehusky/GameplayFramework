@@ -94,31 +94,39 @@ namespace Frameworks.Scripts.Core.UI
         {
             if (!page.RuntimeKeyIsValid()) 
                 throw new Exception($"Invalid page reference: {page}");
-            if (replaceCurrent && PageStack.Count > 0)
+
+            var currentPage = replaceCurrent ? GetTopPage() : null;
+            var handle = Addressables.InstantiateAsync(page, canvas.transform);
+            GameObject instance;
+            try
             {
-                var currentPage = PageStack.Pop();
-                Destroy(currentPage);
+                instance = await handle.ToUniTask();
             }
-                
-            var resHandler = Addressables.InstantiateAsync(page, canvas.transform);
-            var res = await resHandler.ToUniTask();
-            PageStack.Push(res);
-            return res;
+            catch
+            {
+                if (handle.IsValid())
+                    Addressables.Release(handle);
+                throw;
+            }
+
+            if (currentPage != null && GetTopPage() == currentPage)
+                PopPage();
+
+            PageStack.Push(instance);
+            return instance;
         }
         
         public GameObject ShowPage(
             GameObject page,
             bool replaceCurrent = false
-        ) {
-            
-            if (replaceCurrent && PageStack.Count > 0)
-            {
-                var currentPage = PageStack.Pop();
-                Destroy(currentPage);
-            }
-            var res = Instantiate(page, canvas.transform);
-            PageStack.Push(res);
-            return res;
+        )
+        {
+            var instance = Instantiate(page, canvas.transform);
+            if (replaceCurrent)
+                PopPage();
+
+            PageStack.Push(instance);
+            return instance;
         }
     }
 }

@@ -1,0 +1,96 @@
+# GameplayFramework
+
+GameplayFramework will provide a Unity client, an **ASP.NET Core gameplay backend**, and dedicated Unity servers in one repository. The framework will cover the path from signing in and finding friends to joining a match on an automatically allocated server.
+
+## Feature list
+
+- **Friend system** for sending and accepting friend requests and managing friend lists.
+- **Direct chat** for one-to-one player messages and conversation history.
+- **Groups** for creating groups, sending invitations, and managing membership.
+- **Group chat** for messages and conversation history shared by group members.
+- **Player management** through an admin dashboard for finding players, viewing profiles, and managing accounts.
+- **Player and world state persistence** in the ASP.NET Core backend. Save and restore player data such as progression and inventory, along with shared world changes that need to survive sessions and server restarts.
+- **Authentication** through GoTrue for sign-in and session tokens. The ASP.NET Core backend will provide the player and social APIs.
+- **Matchmaking** for individual players and parties. The backend matches compatible tickets and requests a dedicated server for each match.
+- **Automatic server allocation** to start or reserve a dedicated Unity server, wait for it to become ready, return connection details to players, and release it when the match ends. Unity Netcode for GameObjects carries gameplay traffic.
+- **Resource version management** for tracking and distributing Addressables catalogs, asset bundles, and HybridCLR hot-update DLLs by build target. The Unity client checks for updates during startup and downloads the files it needs.
+
+## Multiplayer flow
+
+```mermaid
+flowchart LR
+    Client["Unity client"] -->|Player services and matchmaking| Backend["ASP.NET Core backend"]
+    Backend -->|Allocate a server for the match| Server["Dedicated Unity server"]
+    Backend -->|Return connection details| Client
+    Client <-->|Netcode for GameObjects| Server
+```
+
+## Implementation checklist
+
+- [x] Unity startup flow with resource download confirmation and retry
+- [x] GoTrue email authentication and desktop Google and GitHub sign-in
+- [x] HybridCLR DLL export and local Addressables distribution
+- [ ] ASP.NET Core gameplay API in this repository
+- [ ] Friend requests and friend lists
+- [ ] Direct chat and message history
+- [ ] Group membership and invitations
+- [ ] Group chat and message history
+- [ ] Admin dashboard for player management
+- [ ] Backend save and load logic for player state and persistent world state
+- [ ] Matchmaking for solo players and parties
+- [ ] Automatic allocation and release of dedicated Netcode servers
+- [ ] Version management for Addressables and hot-update DLL releases
+
+The Unity API client is configured for a local gameplay API at `http://localhost:7777/`.
+
+## Run locally
+
+Use **Unity 6000.3.19f1** and **Docker with Docker Compose**.
+
+1. From the repository root, start the local services.
+
+   ```sh
+   docker compose up -d
+   ```
+
+2. Open the project in Unity, install the [Unity UI plugins](#unity-ui-plugins), and let Unity finish importing packages.
+3. Open [`BooststrapScene.unity`](Assets/Scenes/BooststrapScene.unity), enter Play Mode, and select **Start**. For a standalone build, use this scene as the startup scene in the active Build Profile. Replace the old `SampleScene.unity` entry if it still appears there.
+4. Sign up with email or sign in. For email confirmation, open the [local Mailpit inbox](http://localhost:8025), follow the confirmation link, and return to the game to sign in.
+
+| Service | Default local address | Purpose |
+| --- | --- | --- |
+| GoTrue | `http://localhost:9999` | Authentication and session tokens |
+| Mailpit | `http://localhost:8025` | Captures local confirmation emails |
+| Nginx CDN | `http://localhost:8888` | Serves Addressables output from `ServerData/` |
+| PostgreSQL | `localhost:5432` | Authentication database |
+| Redis | `localhost:6379` | Available to backend services |
+| RustFS | API `localhost:9000`, console `localhost:9001` | Local object storage |
+
+For desktop OAuth, enable Google or GitHub in [`compose.yaml`](compose.yaml) using the corresponding `GOTRUE_EXTERNAL_*_ENABLED`, `GOTRUE_EXTERNAL_*_CLIENT_ID`, and `GOTRUE_EXTERNAL_*_SECRET` environment variables. Register `http://localhost:9999/callback` with the provider. To use an OAuth-only login screen, set `GOTRUE_EXTERNAL_EMAIL_ENABLED=false` and enable at least one desktop OAuth provider.
+
+## Unity UI plugins
+
+Install these separately after cloning. Git ignores local imports under `Assets/Plugins/`.
+
+- [Unity AnimationUI](https://github.com/DhafinFawwaz/Unity-AnimationUI)
+- [Unity UI Rounded Corners](https://github.com/kirevdokimov/Unity-UI-Rounded-Corners)
+- [LoopScrollRect](https://github.com/qiankanglai/LoopScrollRect)
+- [Dark UI theme](https://assetstore.unity.com/packages/package/199010)
+
+## Build and serve updates
+
+1. Select the build target you want to test. For a code update, run **Tools → Hot Update → Compile and Export DLLs**. The exporter writes the DLLs as `.bytes` assets under `Assets/HotReloadBuild/` and registers them in the `HotUpdate` Addressables group. At startup the player looks up `HotUpdate.dll.bytes`.
+2. For a resource update, edit the assets in the appropriate Addressables groups. Use the remote build and load paths for content intended to come from the CDN.
+3. Build Addressables for that target with **Build Remote Catalog** enabled. The local profile writes remote output under `ServerData/[BuildTarget]` and loads it from `http://localhost:8888/[BuildTarget]`.
+4. Use **Use Existing Build** in the Addressables Play Mode Script menu to test the built catalog and bundles. Unity Editor already has the hot-update assembly loaded, so test DLL loading in a HybridCLR-enabled player build.
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| [`Assets/Frameworks/Scripts/Core/Bootstrap/`](Assets/Frameworks/Scripts/Core/Bootstrap) | Startup steps, download confirmation, and retry state |
+| [`Assets/Frameworks/Scripts/Core/Auth/`](Assets/Frameworks/Scripts/Core/Auth) | Login form, GoTrue client, OAuth callback, and backend API client |
+| [`Assets/Frameworks/Scripts/HotUpdate/`](Assets/Frameworks/Scripts/HotUpdate) | Example code built into the hot-update assembly |
+| [`Assets/Frameworks/Editor/`](Assets/Frameworks/Editor) | Hot-update DLL export tooling |
+| [`Assets/AddressableAssetsData/`](Assets/AddressableAssetsData) | Catalog, profile, and bundle group settings |
+| [`docker/`](docker) | Local auth and CDN tooling |

@@ -15,8 +15,8 @@ MonoBehaviour:
   m_GroupName: Default Local Group
   m_GUID: fca9bbf8ecd157841b2b8617bda90bb3
   m_SerializeEntries:
-  - m_GUID: 5356a4648dd178e42b8b65dec61652e5
-    m_Address: Assets/Frameworks/Prefabs/EnterPage.prefab
+  - m_GUID: 64d0d22d29343d24d81f0be91ea19420
+    m_Address: Assets/Frameworks/Prefabs/LoginPage.prefab
     m_ReadOnly: 0
     m_SerializedLabels: []
     FlaggedDuringContentUpdateRestriction: 0
