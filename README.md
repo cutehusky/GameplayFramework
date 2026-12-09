@@ -41,7 +41,28 @@ flowchart LR
 - [ ] Automatic allocation and release of dedicated Netcode servers
 - [ ] Version management for Addressables and hot-update DLL releases
 
-The Unity API client is configured for a local gameplay API at `http://localhost:7777/`.
+The Unity API client is configured for a local gameplay API at `http://localhost:7778/`.
+
+## Run Docker matchmaking locally
+
+1. Install Unity's Linux Dedicated Server Build Support module. Build a Linux x86-64 **Dedicated Server** development player named `GameplayFramework.x86_64` into `Builds/DedicatedLinux`. Use the gameplay scene and matching Netcode prefabs for the client and server. The local development build can reach the backend over HTTP on the Compose network.
+2. Build the image from the Linux player output, then start Compose with a signing key and a match callback secret.
+
+   ```powershell
+   docker build -t gameplay-dedicated:local -f docker/game-server/Dockerfile Builds/DedicatedLinux
+   $env:Jwk__PrivateKey = node Backend/scripts/create-jwk.ts
+   $env:MATCH_SERVER_API_KEY = [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+   docker compose up -d --build
+   ```
+
+   Keep both keys stable across restarts of the local stack. Set `DEDICATED_SERVER_IMAGE` to use a different image. The REST container uses the local Docker socket to manage dedicated servers.
+
+   Compose starts the scheduled matchmaking scanner and server allocation worker in `cron-worker`. To run the worker directly, configure `ConnectionStrings__Postgres` for the gameplay database, start Redis and Docker, and use `dotnet run --project Backend/CronWorker`. Keep the queue settings aligned between the REST API and worker. [Worker settings](Backend/CronWorker/appsettings.json)
+
+   For a gameplay database created before the game-server match constraint, apply [the unique match ID upgrade](Backend/Service/Migrations/20261209_unique_game_server_match.sql) before running allocation.
+3. Use `DedicatedServerClientManagement.Instance.ConnectToDedicatedServer(matchData)` from the signed-in client. By default, four compatible tickets form a proposal and the client confirms its ticket automatically. The server is allocated once all four confirm. The dedicated server finalizes when the group connects or when the connection window closes. The backend requires at least two joined players. Call `DedicatedServerManagement.Instance.CompleteMatchAsync()` when gameplay ends. The server also completes the match when its last player disconnects.
+
+When upgrading an existing gameplay database, drain old matches and apply [the matchmaking migration](Backend/Service/Migrations/20261209_matchmaking_v2.sql) before starting the new backend. Fresh local Compose databases use the current EF schema. Redis v3 uses new keys, so players with old queue tickets must enqueue again. Rebuild the dedicated-server image for the new callback protocol. Keep `MATCH_SERVER_API_KEY` stable so allocation retries derive the same credential. For a Redlock deployment, configure `Matchmaking__RedlockPrimaries__0`, `__1`, and `__2` with independent Redis primaries. Local Compose uses a single Redis lease.
 
 ## Run locally
 

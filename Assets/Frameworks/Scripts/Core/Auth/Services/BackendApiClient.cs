@@ -31,8 +31,14 @@ namespace Frameworks.Scripts.Core.Auth.Services
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 var accessToken = GetAccessTokenFunc.Invoke();
-                if (!string.IsNullOrEmpty(accessToken))
-                    break;
+                if (string.IsNullOrEmpty(accessToken))
+                {
+                    if (attempt != 0)
+                        throw new InvalidOperationException("The API request requires an access token.");
+
+                    await RefreshTokenFunc(cancellationToken);
+                    continue;
+                }
                 // UnityWebRequest instances cannot be sent more than once.
                 using var attemptRequest = new UnityWebRequest(request.url, request.method);
                 attemptRequest.downloadHandler = new DownloadHandlerBuffer();

@@ -1,0 +1,39 @@
+using CronWorker;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using Service;
+using Service.GameServerModule.Services;
+using Service.MatchmakingModule.Services;
+
+var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory
+});
+
+var options = builder.Configuration.GetSection("Matchmaking").Get<MatchmakingServiceOptions>()
+    ?? new MatchmakingServiceOptions();
+options.Validate();
+
+builder.Services.AddSingleton(options);
+builder.Services.AddSingleton<NpgsqlDataSource>(_ =>
+{
+    var dataSource = new NpgsqlDataSourceBuilder(builder.Configuration.GetConnectionString("Postgres")
+        ?? throw new InvalidOperationException("ConnectionStrings:Postgres is required."));
+    dataSource.EnableDynamicJson();
+    return dataSource.Build();
+});
+builder.Services.AddDbContext<AppDbContext>((services, settings) =>
+    settings.UseNpgsql(services.GetRequiredService<NpgsqlDataSource>()));
+builder.Services.AddRedisMatchmakingQueue(builder.Configuration);
+builder.Services.AddSingleton<IQueueSelector, DefaultQueueSelector>();
+builder.Services.AddSingleton<IMatchmaking, RandomMatchmaking>();
+builder.Services.AddSingleton<MatchmakingService>();
+builder.Services.AddScoped<IServerAllocator, DockerServerAllocator>();
+builder.Services.AddScoped<GameServerManager>();
+builder.Services.AddScoped<MatchStartService>();
+builder.Services.AddHostedService<MatchmakingScanner>();
+builder.Services.AddHostedService<MatchStartWorker>();
+builder.Services.AddHostedService<GameServerCleanupWorker>();
+
+await builder.Build().RunAsync();

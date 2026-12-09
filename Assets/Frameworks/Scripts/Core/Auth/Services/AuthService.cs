@@ -36,10 +36,11 @@ namespace Frameworks.Scripts.Core.Auth.Services
         private readonly Uri _authBaseUri;
         private readonly RestApiClient _authClient;
 
-        public UserSession UserSession { get; private set; }
+        // Tokens plus the gameplay profile. PlayerId/Name are set once the API client is ready.
+        public PlayerSession PlayerSession { get; private set; }
         public BackendApiClient ApiClient { get; private set; }
 
-        public AuthService() : this("http://localhost:7777/", "http://localhost:9999/")
+        public AuthService() : this("http://localhost:7778/", "http://localhost:9999/")
         {
         }
 
@@ -95,14 +96,23 @@ namespace Frameworks.Scripts.Core.Auth.Services
             // GoTrue rotates refresh tokens; persist the replacement after each exchange.
             // SimpleStorage is plaintext; use secure storage in production.
             await SimpleStorage.SaveString(RefreshTokenFile, response.refresh_token);
-            UserSession = new UserSession
+            var expiresAt = response.expires_at > 0
+                ? response.expires_at
+                : DateTimeOffset.UtcNow.ToUnixTimeSeconds() + response.expires_in;
+            // A token refresh for the same account keeps the loaded profile; a different account starts fresh.
+            if (PlayerSession != null && PlayerSession.AuthId == response.user.id)
             {
-                UserId = response.user.id,
+                PlayerSession.AccessToken = response.access_token;
+                PlayerSession.RefreshToken = response.refresh_token;
+                PlayerSession.ExpiresAt = expiresAt;
+                return;
+            }
+            PlayerSession = new PlayerSession
+            {
+                AuthId = response.user.id,
                 AccessToken = response.access_token,
                 RefreshToken = response.refresh_token,
-                ExpiresAt = response.expires_at > 0
-                    ? response.expires_at
-                    : DateTimeOffset.UtcNow.ToUnixTimeSeconds() + response.expires_in
+                ExpiresAt = expiresAt
             };
         }
 
@@ -112,7 +122,7 @@ namespace Frameworks.Scripts.Core.Auth.Services
             await ExchangeToken(
                 new LoginRequest { email = email, password = password },
                 "password", cancellationToken);
-            InitializeApiClient();
+            await InitializeApiClientAsync(cancellationToken);
         }
 
         public async UniTask<LoginOptions> GetLoginOptionsAsync(CancellationToken cancellationToken = default)
@@ -158,7 +168,7 @@ namespace Frameworks.Scripts.Core.Auth.Services
             var response = await ExchangeToken(
                 new OAuthCodeRequest { auth_code = code, code_verifier = callback.CodeVerifier },
                 "pkce", cancellationToken);
-            InitializeApiClient();
+            await InitializeApiClientAsync(cancellationToken);
             return response.user;
         }
 
@@ -189,19 +199,57 @@ namespace Frameworks.Scripts.Core.Auth.Services
             }
 
             await SaveSession(response);
-            InitializeApiClient();
+            await InitializeApiClientAsync(cancellationToken);
             return true;
         }
 
-        private void InitializeApiClient()
+        private async UniTask InitializeApiClientAsync(CancellationToken cancellationToken)
         {
-            ApiClient = new BackendApiClient(
+            var api = new BackendApiClient(
                 _baseUrl,
-                () => UserSession?.AccessToken,
+                () => PlayerSession?.AccessToken,
                 async cancellationToken =>
                 {
-                    await RefreshToken(UserSession.RefreshToken, cancellationToken);
+                    await RefreshToken(PlayerSession.RefreshToken, cancellationToken);
                 });
+            // Creates the gameplay profile on first login; idempotent afterwards.
+            var session = PlayerSession;
+            ApplyProfile(session, await api.PostJsonAsync<PlayerProfile>("/players/initial", "{}", cancellationToken));
+            ApiClient = api;
+            try
+            {
+                SignedIn?.Invoke(session);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception);
+            }
+        }
+
+        // Raised after every successful sign-in (password, OAuth or restored session), once the API client is ready.
+        public event Action<PlayerSession> SignedIn;
+
+        // Returns the session with its gameplay profile; forceRefresh reloads the profile from GET /players/me.
+        public async UniTask<PlayerSession> GetPlayerSessionAsync(bool forceRefresh = false,
+            CancellationToken cancellationToken = default)
+        {
+            var api = ApiClient ?? throw new InvalidOperationException("Sign in before loading the player profile.");
+            var session = PlayerSession;
+            if (!forceRefresh && !string.IsNullOrEmpty(session?.PlayerId))
+                return session;
+            var profile = await api.GetAsync<PlayerProfile>("/players/me", cancellationToken: cancellationToken);
+            // Ignore the result if the player signed out or switched accounts meanwhile.
+            if (ReferenceEquals(api, ApiClient) && ReferenceEquals(session, PlayerSession))
+                ApplyProfile(session, profile);
+            return session;
+        }
+
+        private static void ApplyProfile(PlayerSession session, PlayerProfile profile)
+        {
+            if (session == null || string.IsNullOrEmpty(profile?.id))
+                throw new InvalidOperationException("The backend returned an incomplete player profile.");
+            session.PlayerId = profile.id;
+            session.Name = profile.name;
         }
 
         public async UniTask<TokenResponse> RestoreSession(
@@ -211,9 +259,7 @@ namespace Frameworks.Scripts.Core.Auth.Services
             var refreshToken = await SimpleStorage.LoadString(RefreshTokenFile);
             if (string.IsNullOrWhiteSpace(refreshToken))
                 throw new Exception("Invalid Token");
-            var response = await RefreshToken(refreshToken, cancellationToken);
-            await SaveSession(response);
-            return response;
+            return await RefreshToken(refreshToken, cancellationToken);
         }
         
         public async UniTask<bool> AutoLogin(CancellationToken cancellationToken = default)
@@ -221,7 +267,7 @@ namespace Frameworks.Scripts.Core.Auth.Services
             try
             {
                 await RestoreSession(cancellationToken);
-                InitializeApiClient();
+                await InitializeApiClientAsync(cancellationToken);
                 return true;
             }
             catch
@@ -230,11 +276,19 @@ namespace Frameworks.Scripts.Core.Auth.Services
             }
         }
 
+        // Response body of /players/initial and /players/me.
+        [Serializable]
+        private sealed class PlayerProfile
+        {
+            public string id;
+            public string name;
+        }
+
         public void Logout()
         {
             // Local logout only; this does not revoke the session on the GoTrue server.
             SimpleStorage.Remove(RefreshTokenFile);
-            UserSession = null;
+            PlayerSession = null;
             ApiClient = null;
         }
 

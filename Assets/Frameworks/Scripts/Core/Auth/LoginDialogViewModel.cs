@@ -36,6 +36,13 @@ namespace Frameworks.Scripts.Core.Auth
         public ReadOnlyReactiveProperty<LoginOptions?> Options => _options;
         public ReadOnlyReactiveProperty<bool> IsOAuthPending => _isOAuthPending;
 
+        public LoginDialogViewModel()
+        {
+            // The bootstrap may already have restored a saved session.
+            if (AuthService.Instance.ApiClient != null)
+                CompleteSignIn(AuthService.Instance.PlayerSession?.Name);
+        }
+
         public async UniTask LoadLoginOptionsAsync(CancellationToken cancellationToken)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -45,6 +52,8 @@ namespace Frameworks.Scripts.Core.Auth
                 var options = await AuthService.Instance.GetLoginOptionsAsync(timeout.Token);
                 cancellationToken.ThrowIfCancellationRequested();
                 _options.Value = options;
+                if (_state.Value == LoginFormState.SignedIn)
+                    return;
                 _status.Value = options.EmailEnabled || options.OAuthProviders.Count > 0
                     ? string.Empty
                     : "No sign-in methods are available on this device.";
@@ -65,6 +74,8 @@ namespace Frameworks.Scripts.Core.Auth
         private void UseEmailFallback()
         {
             _options.Value = new LoginOptions(true, true, new List<OAuthProvider>());
+            if (_state.Value == LoginFormState.SignedIn)
+                return;
             _status.Value = "Could not load sign-in options. You can try signing in with email.";
         }
 

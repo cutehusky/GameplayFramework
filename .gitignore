@@ -194,3 +194,15 @@ crashlytics-build.properties
 .env
 .env.*
 !.env.example
+
+# Backend connection-token private signing keys.
+/Backend/Service/data/
+
+# Backend projects are hand-maintained, not generated Unity projects.
+!/Backend/Service/Service.csproj
+!/Backend/RestfulAPI/RestfulAPI.csproj
+!/Backend/GrcpAPI/GrcpAPI.csproj
+!/Backend/CronWorker/CronWorker.csproj
+!/Backend/Backend.sln
+/Backend/CronWorker/bin/
+/Backend/CronWorker/obj/

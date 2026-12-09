@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -108,6 +108,13 @@ namespace Frameworks.Scripts.Utils
         {
             return await SendWithBodyAsync<TRequest, TResponse>(url, UnityWebRequest.kHttpVerbPOST, payload, pathParams, queryParams, headers, cancellationToken);
         }
+
+        public UniTask<TResponse> PostJsonAsync<TResponse>(string url, string jsonPayload,
+            CancellationToken cancellationToken = default)
+        {
+            return SendJsonAsync<TResponse>(BuildRequestUrl(url, null, null), UnityWebRequest.kHttpVerbPOST,
+                jsonPayload, null, cancellationToken);
+        }
         
         public  async UniTask<TResponse> QueryAsync<TRequest, TResponse>(
             string url, 
@@ -153,7 +160,7 @@ namespace Frameworks.Scripts.Utils
             return await SendWithBodyAsync<TRequest, TResponse>(url, "PATCH", payload, pathParams, queryParams, headers, cancellationToken);
         }
         
-        private  async UniTask<TResponse> SendWithBodyAsync<TRequest, TResponse>(
+        private UniTask<TResponse> SendWithBodyAsync<TRequest, TResponse>(
             string url, 
             string method,
             TRequest payload,
@@ -162,10 +169,14 @@ namespace Frameworks.Scripts.Utils
             Dictionary<string, string> headers = null,
             CancellationToken cancellationToken = default)
         {
-            var finalUrl = BuildRequestUrl(url, pathParams, queryParams);
-            
-            var jsonPayload = JsonUtility.ToJson(payload); 
-            using var request = new UnityWebRequest(finalUrl, method);
+            return SendJsonAsync<TResponse>(BuildRequestUrl(url, pathParams, queryParams), method,
+                JsonUtility.ToJson(payload), headers, cancellationToken);
+        }
+
+        private async UniTask<TResponse> SendJsonAsync<TResponse>(string url, string method, string jsonPayload,
+            Dictionary<string, string> headers, CancellationToken cancellationToken)
+        {
+            using var request = new UnityWebRequest(url, method);
             var bodyRaw = Encoding.UTF8.GetBytes(jsonPayload);
         
             request.uploadHandler = new UploadHandlerRaw(bodyRaw);
@@ -216,6 +227,8 @@ namespace Frameworks.Scripts.Utils
             }
 
             var responseJson = request.downloadHandler.text;
+            if (typeof(TResponse) == typeof(string))
+                return (TResponse)(object)responseJson;
         
             try
             {

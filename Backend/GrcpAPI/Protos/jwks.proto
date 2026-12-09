@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+option csharp_namespace = "GrcpAPI";
+
+package jwks;
+
+service Jwks {
+  rpc GetPublicKeys (GetPublicKeysRequest) returns (GetPublicKeysReply);
+}
+
+message GetPublicKeysRequest {}
+
+message GetPublicKeysReply {
+  repeated PublicJwk keys = 1;
+}
+
+message PublicJwk {
+  string kty = 1;
+  string alg = 2;
+  string use = 3;
+  string kid = 4;
+  string n = 5;
+  string e = 6;
+}

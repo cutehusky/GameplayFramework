@@ -71,6 +71,87 @@ services:
       - db
       - mailpit
 
+  restful-api:
+    build:
+      context: ./Backend
+      dockerfile: RestfulAPI/Dockerfile
+    environment:
+      ASPNETCORE_HTTP_PORTS: 8080
+      ConnectionStrings__Postgres: "Host=db;Database=gameplay;Username=postgres;Password=123456"
+      ConnectionStrings__Redis: redis:6379
+      Database__Initialize: "true"
+      Auth__Issuer: http://localhost:9999
+      Auth__JwksUrl: http://auth:9999/.well-known/jwks.json
+      Auth__AllowHttpMetadata: "true"
+      Matchmaking__ServerApiKey: "${MATCH_SERVER_API_KEY:-}"
+      Matchmaking__Docker__Image: "${DEDICATED_SERVER_IMAGE:-gameplay-dedicated:local}"
+      Matchmaking__Docker__Network: "${COMPOSE_PROJECT_NAME:-gameplayframework}_matchmaking"
+      Matchmaking__Docker__BackendUrl: http://restful-api:8080
+      Matchmaking__Docker__AllowHttp: "true"
+      Matchmaking__Docker__AdvertisedAddress: "${GAME_SERVER_ADVERTISED_ADDRESS:-127.0.0.1}"
+      Matchmaking__Docker__BindAddress: "${GAME_SERVER_BIND_ADDRESS:-127.0.0.1}"
+      ConnectionTokens__Issuer: gameplay-backend
+      ConnectionTokens__Audience: unity-dedicated-server
+      ConnectionTokens__LifetimeSeconds: 60
+      Jwk__PrivateKey: "${Jwk__PrivateKey:-}"
+    ports:
+      - "127.0.0.1:7778:8080"
+    user: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - default
+      - matchmaking
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      auth:
+        condition: service_started
+    restart: unless-stopped
+
+  cron-worker:
+    build:
+      context: ./Backend
+      dockerfile: CronWorker/Dockerfile
+    environment:
+      ConnectionStrings__Postgres: "Host=db;Database=gameplay;Username=postgres;Password=123456"
+      ConnectionStrings__Redis: redis:6379
+      Matchmaking__Docker__Image: "${DEDICATED_SERVER_IMAGE:-gameplay-dedicated:local}"
+      Matchmaking__Docker__Network: "${COMPOSE_PROJECT_NAME:-gameplayframework}_matchmaking"
+      Matchmaking__Docker__BackendUrl: http://restful-api:8080
+      Matchmaking__Docker__AllowHttp: "true"
+      Matchmaking__Docker__AdvertisedAddress: "${GAME_SERVER_ADVERTISED_ADDRESS:-127.0.0.1}"
+      Matchmaking__Docker__BindAddress: "${GAME_SERVER_BIND_ADDRESS:-127.0.0.1}"
+    user: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - default
+      - matchmaking
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: unless-stopped
+
+  grpc-api:
+    build:
+      context: ./Backend
+      dockerfile: GrcpAPI/Dockerfile
+    environment:
+      ASPNETCORE_HTTP_PORTS: 8080
+      Kestrel__EndpointDefaults__Protocols: Http2
+      ConnectionTokens__Issuer: gameplay-backend
+      ConnectionTokens__Audience: unity-dedicated-server
+      ConnectionTokens__LifetimeSeconds: 60
+      Jwk__PrivateKey: "${Jwk__PrivateKey:-}"
+    ports:
+      - "127.0.0.1:7779:8080"
+    restart: unless-stopped
+
   mailpit:
     image: axllent/mailpit:v1.27.4
     ports:
@@ -85,10 +166,18 @@ services:
       - "5432:5432"
     volumes:
       - db_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
     restart: unless-stopped
 
   redis:
     image: redis:alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
     ports:
       - "6379:6379"
     restart: unless-stopped
@@ -111,4 +200,8 @@ services:
 
 volumes:
     db_data:
+    redis_data:
     rustfs_data:
+
+networks:
+  matchmaking:
