@@ -24,17 +24,19 @@ internal static class GroupEndpoints
             PlayerService players, GroupService service, CancellationToken token) =>
         {
             var playerId = await PlayerIdAsync(principal, players, token);
-            var groupId = await service.CreateGroupAsync(playerId, body.Name, body.Description, token);
+            var groupId = await service.CreateGroupAsync(playerId, body.Name, body.Description, body.Visibility, token);
             return Results.Created($"/groups/{groupId:D}", new { id = groupId });
         });
 
-        // ?q= filters by name (case-insensitive contains); first 20 by name.
+        // ?q= filters by name (case-insensitive contains); first 20 public groups by name, with myRole set on
+        // the ones the caller is in.
         groups.MapGet("/", async (ClaimsPrincipal principal, string? q,
             PlayerService players, GroupService service, CancellationToken token) =>
         {
-            await PlayerIdAsync(principal, players, token);
-            var list = await service.SearchGroupsAsync(q, token);
-            return Results.Ok(list.Select(item => item.Group.ToView(item.MemberCount, service.MaxMembersPerGroup)));
+            var playerId = await PlayerIdAsync(principal, players, token);
+            var list = await service.SearchGroupsAsync(playerId, q, token);
+            return Results.Ok(list.Select(item =>
+                item.Group.ToView(item.MemberCount, service.MaxMembersPerGroup, item.MyRole)));
         });
 
         // The group rules from IGroupPolicy, so clients don't hard-code role and action names.
@@ -73,7 +75,7 @@ internal static class GroupEndpoints
             PlayerService players, GroupService service, CancellationToken token) =>
         {
             var playerId = await PlayerIdAsync(principal, players, token);
-            await service.UpdateGroupAsync(playerId, groupId, body.Name, body.Description, token);
+            await service.UpdateGroupAsync(playerId, groupId, body.Name, body.Description, body.Visibility, token);
             return Results.NoContent();
         });
 

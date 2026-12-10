@@ -8,6 +8,9 @@ namespace RestfulAPI.Players.Views;
 // AvatarId and BackgroundId are ids from GET /players/appearances.
 public sealed record PlayerView(Guid Id, string Name, string AvatarId, string BackgroundId);
 
+// GET /players?q=: a public profile plus whether the caller and this player are friends.
+public sealed record PlayerSearchView(Guid Id, string Name, string AvatarId, string BackgroundId, bool IsFriend);
+
 // PATCH /players/me: fields left out (null) are not changed.
 public sealed record UpdatePlayerRequest(string? Name, string? AvatarId, string? BackgroundId);
 
@@ -24,4 +27,7 @@ internal static class PlayerViews
 {
     public static PlayerView ToView(this Player player) =>
         new(player.Id, player.Name, player.AvatarId, player.BackgroundId);
+
+    public static PlayerSearchView ToSearchView(this Player player, bool isFriend) =>
+        new(player.Id, player.Name, player.AvatarId, player.BackgroundId, isFriend);
 }

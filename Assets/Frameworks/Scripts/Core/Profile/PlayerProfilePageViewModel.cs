@@ -3,13 +3,14 @@ using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.Auth.Services;
 using Frameworks.Scripts.Core.Social;
+using Frameworks.Scripts.Core.UI;
 using R3;
 using UnityEngine;
 
 namespace Frameworks.Scripts.Core.Profile
 {
     // A player's profile. The signed-in player's own profile is editable: name, avatar and background.
-    public class PlayerProfilePageViewModel : SocialPageViewModel
+    public class PlayerProfilePageViewModel : BackendPageViewModel
     {
         private readonly ReactiveProperty<PlayerProfileInfo> _profile = new(null);
         private readonly ReactiveProperty<bool> _isOwn = new(false);
@@ -54,7 +55,7 @@ namespace Frameworks.Scripts.Core.Profile
             RefreshAsync().Forget();
         }
 
-        public async UniTask RefreshAsync() => await RunAsync(async token =>
+        public async UniTask RefreshAsync() => await LoadAsync(async token =>
         {
             PlayerProfileInfo profile;
             if (_isOwn.Value)
@@ -88,7 +89,6 @@ namespace Frameworks.Scripts.Core.Profile
         public void ResetChanges()
         {
             Apply(_profile.Value);
-            SetStatus(string.Empty);
         }
 
         public async UniTask SaveAsync()
@@ -99,7 +99,7 @@ namespace Frameworks.Scripts.Core.Profile
             var name = NameDraft.Value?.Trim() ?? string.Empty;
             if (name != profile.Name && (name.Length < _nameMinLength || name.Length > _nameMaxLength))
             {
-                SetStatus($"Your name must be {_nameMinLength}-{_nameMaxLength} characters.");
+                ShowError($"Your name must be {_nameMinLength}-{_nameMaxLength} characters.");
                 return;
             }
 
@@ -111,7 +111,7 @@ namespace Frameworks.Scripts.Core.Profile
                     _selectedAvatar.Value != profile.AvatarId ? _selectedAvatar.Value : null,
                     _selectedBackground.Value != profile.BackgroundId ? _selectedBackground.Value : null,
                     token);
-            }, "Profile saved.");
+            });
             if (saved && updated != null)
                 Apply(updated);
         }
@@ -122,7 +122,6 @@ namespace Frameworks.Scripts.Core.Profile
             if (string.IsNullOrEmpty(id))
                 return;
             GUIUtility.systemCopyBuffer = id;
-            SetStatus("Player ID copied.");
         }
 
         private void Apply(PlayerProfileInfo profile)

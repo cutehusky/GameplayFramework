@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.Auth.Services;
+using Frameworks.Scripts.Core.UI;
 using R3;
 
 namespace Frameworks.Scripts.Core.Social
@@ -15,7 +16,7 @@ namespace Frameworks.Scripts.Core.Social
 
     // One group: its members, and for the owner/admins editing, inviting and handling join requests.
     // Buttons follow the backend's default rules (GroupRoleNames); the server enforces the real policy.
-    public class GroupDetailPageViewModel : SocialPageViewModel
+    public class GroupDetailPageViewModel : BackendPageViewModel
     {
         private readonly ReactiveProperty<GroupInfo> _group = new(null);
         private readonly ReactiveProperty<string> _myRole = new(null);
@@ -27,6 +28,9 @@ namespace Frameworks.Scripts.Core.Social
         private readonly ReactiveProperty<IReadOnlyList<GroupJoinRequestInfo>> _joinRequests =
             new(Array.Empty<GroupJoinRequestInfo>());
         private readonly ReactiveProperty<bool> _isEditOpen = new(false);
+        private readonly ReactiveProperty<bool> _isInviteOpen = new(false);
+        private readonly ReactiveProperty<bool> _isJoinOpen = new(false);
+        private readonly ReactiveProperty<GroupMemberInfo> _managing = new(null);
         private string _groupId;
         private string _myPlayerId;
 
@@ -38,11 +42,22 @@ namespace Frameworks.Scripts.Core.Social
         public ReadOnlyReactiveProperty<IReadOnlyList<GroupInvitationInfo>> Invitations => _invitations;
         public ReadOnlyReactiveProperty<IReadOnlyList<GroupJoinRequestInfo>> JoinRequests => _joinRequests;
         public ReadOnlyReactiveProperty<bool> IsEditOpen => _isEditOpen;
+        // The "Invite" dialog (owner and admins).
+        public ReadOnlyReactiveProperty<bool> IsInviteOpen => _isInviteOpen;
+        // The "Request to join" dialog (non-members of a public group).
+        public ReadOnlyReactiveProperty<bool> IsJoinOpen => _isJoinOpen;
+        // The member shown in the member dialog, or null when it is closed.
+        public ReadOnlyReactiveProperty<GroupMemberInfo> ManagingMember => _managing;
+        // The role chosen in the member dialog: true for Admin.
+        public ReactiveProperty<bool> ManageAsAdmin { get; } = new(false);
 
         public ReactiveProperty<string> EditName { get; } = new(string.Empty);
         public ReactiveProperty<string> EditDescription { get; } = new(string.Empty);
+        public ReactiveProperty<bool> EditPrivate { get; } = new(false);
         public ReactiveProperty<string> InviteeId { get; } = new(string.Empty);
         public ReactiveProperty<string> InviteMessage { get; } = new(string.Empty);
+        // Sent with "Request to join" by a player who is not a member yet.
+        public ReactiveProperty<string> JoinMessage { get; } = new(string.Empty);
 
         public string MyPlayerId => _myPlayerId;
         public bool IsOwner => _myRole.Value == GroupRoleNames.Owner;
@@ -57,10 +72,16 @@ namespace Frameworks.Scripts.Core.Social
             Disposables.Add(_invitations);
             Disposables.Add(_joinRequests);
             Disposables.Add(_isEditOpen);
+            Disposables.Add(_isInviteOpen);
+            Disposables.Add(_isJoinOpen);
+            Disposables.Add(_managing);
+            Disposables.Add(ManageAsAdmin);
             Disposables.Add(EditName);
             Disposables.Add(EditDescription);
+            Disposables.Add(EditPrivate);
             Disposables.Add(InviteeId);
             Disposables.Add(InviteMessage);
+            Disposables.Add(JoinMessage);
         }
 
         // Called right after the page is shown (UIManager.ShowPage<GroupDetailPage>().Open(id)).
@@ -74,7 +95,7 @@ namespace Frameworks.Scripts.Core.Social
         {
             if (_groupId == null)
                 return;
-            await RunAsync(async token =>
+            await LoadAsync(async token =>
             {
                 _myPlayerId ??= (await AuthService.Instance.GetPlayerSessionAsync(cancellationToken: token))?.PlayerId;
                 var group = await GroupApi.GetGroupAsync(_groupId, token);
@@ -94,8 +115,7 @@ namespace Frameworks.Scripts.Core.Social
             if (IsBusy.CurrentValue || _tab.Value == tab || (tab != GroupDetailTab.Members && !CanManage))
                 return;
             _tab.Value = tab;
-            SetStatus(string.Empty);
-            RunAsync(LoadTabAsync).Forget();
+            LoadAsync(LoadTabAsync).Forget();
         }
 
         private async UniTask LoadTabAsync(System.Threading.CancellationToken token)
@@ -113,15 +133,26 @@ namespace Frameworks.Scripts.Core.Social
 
         // ---- Group ----
 
-        public void ToggleEdit()
+        // The "Edit group" dialog, filled with the group's current values.
+        public void OpenEdit()
         {
-            if (!_isEditOpen.Value && _group.Value is { } group)
-            {
-                EditName.Value = group.Name;
-                EditDescription.Value = group.Description;
-            }
-            _isEditOpen.Value = !_isEditOpen.Value;
+            if (_group.Value is not { } group)
+                return;
+            EditName.Value = group.Name;
+            EditDescription.Value = group.Description;
+            EditPrivate.Value = group.IsPrivate;
+            _isEditOpen.Value = true;
         }
+
+        public void CloseEdit() => _isEditOpen.Value = false;
+
+        public void OpenInvite() => _isInviteOpen.Value = true;
+
+        public void CloseInvite() => _isInviteOpen.Value = false;
+
+        public void OpenJoin() => _isJoinOpen.Value = true;
+
+        public void CloseJoin() => _isJoinOpen.Value = false;
 
         public async UniTask SaveEditAsync()
         {
@@ -132,13 +163,21 @@ namespace Frameworks.Scripts.Core.Social
             var description = EditDescription.Value?.Trim() ?? string.Empty;
             if (name.Length < GroupApi.NameMinLength || name.Length > GroupApi.NameMaxLength)
             {
-                SetStatus($"The group name must be {GroupApi.NameMinLength}-{GroupApi.NameMaxLength} characters.");
+                ShowError($"The group name must be {GroupApi.NameMinLength}-{GroupApi.NameMaxLength} characters.");
+                return;
+            }
+
+            var visibility = EditPrivate.Value ? GroupVisibility.Private : GroupVisibility.Public;
+            if (name == group.Name && description == group.Description && visibility == group.Visibility)
+            {
+                _isEditOpen.Value = false;
                 return;
             }
 
             if (await RunAsync(token => GroupApi.UpdateGroupAsync(_groupId,
                     name == group.Name ? null : name,
-                    description == group.Description ? null : description, token), "Group updated."))
+                    description == group.Description ? null : description,
+                    visibility == group.Visibility ? null : visibility, token)))
             {
                 _isEditOpen.Value = false;
                 await AfterChangeAsync();
@@ -160,10 +199,12 @@ namespace Frameworks.Scripts.Core.Social
         // For a player who is not a member yet.
         public async UniTask RequestToJoinAsync()
         {
-            var message = InviteMessage.Value?.Trim();
-            if (await RunAsync(token => GroupApi.RequestToJoinAsync(_groupId, message, token),
-                    "Join request sent. An owner or admin will answer."))
-                InviteMessage.Value = string.Empty;
+            var message = JoinMessage.Value?.Trim();
+            if (await RunAsync(token => GroupApi.RequestToJoinAsync(_groupId, message, token)))
+            {
+                JoinMessage.Value = string.Empty;
+                _isJoinOpen.Value = false;
+            }
         }
 
         // ---- Members ----
@@ -174,27 +215,52 @@ namespace Frameworks.Scripts.Core.Social
 
         public bool CanChangeRole(GroupMemberInfo member) => IsOwner && member.Role != GroupRoleNames.Owner;
 
-        public async UniTask RemoveAsync(GroupMemberInfo member)
+        public bool CanManageMember(GroupMemberInfo member) => CanChangeRole(member) || CanRemove(member);
+
+        // The member dialog: role (owner only), make owner and remove.
+        public void OpenMember(GroupMemberInfo member)
         {
-            if (await RunAsync(token => GroupApi.RemoveMemberAsync(_groupId, member.PlayerId, token),
-                    $"Removed {member.Name}."))
-                await AfterChangeAsync();
+            ManageAsAdmin.Value = member.Role == GroupRoleNames.Admin;
+            _managing.Value = member;
         }
 
-        // Admin <-> Member.
-        public async UniTask ToggleAdminAsync(GroupMemberInfo member)
+        public void CloseMember() => _managing.Value = null;
+
+        // Applies the role chosen in the member dialog; just closes it when the role did not change.
+        public async UniTask SaveMemberRoleAsync()
         {
-            var role = member.Role == GroupRoleNames.Admin ? GroupRoleNames.Member : GroupRoleNames.Admin;
-            if (await RunAsync(token => GroupApi.SetMemberRoleAsync(_groupId, member.PlayerId, role, token),
-                    $"{member.Name} is now {(role == GroupRoleNames.Admin ? "an admin" : "a member")}."))
-                await AfterChangeAsync();
+            if (_managing.Value is not { } member)
+                return;
+            var role = ManageAsAdmin.Value ? GroupRoleNames.Admin : GroupRoleNames.Member;
+            if (role == member.Role)
+            {
+                CloseMember();
+                return;
+            }
+            if (await RunAsync(token => GroupApi.SetMemberRoleAsync(_groupId, member.PlayerId, role, token)))
+                await AfterMemberChangeAsync();
         }
 
-        public async UniTask TransferOwnershipAsync(GroupMemberInfo member)
+        public async UniTask RemoveManagedMemberAsync()
         {
-            if (await RunAsync(token => GroupApi.TransferOwnershipAsync(_groupId, member.PlayerId, token),
-                    $"{member.Name} now owns the group. You are an admin."))
-                await AfterChangeAsync();
+            if (_managing.Value is not { } member)
+                return;
+            if (await RunAsync(token => GroupApi.RemoveMemberAsync(_groupId, member.PlayerId, token)))
+                await AfterMemberChangeAsync();
+        }
+
+        public async UniTask TransferOwnershipToManagedMemberAsync()
+        {
+            if (_managing.Value is not { } member)
+                return;
+            if (await RunAsync(token => GroupApi.TransferOwnershipAsync(_groupId, member.PlayerId, token)))
+                await AfterMemberChangeAsync();
+        }
+
+        private async UniTask AfterMemberChangeAsync()
+        {
+            CloseMember();
+            await AfterChangeAsync();
         }
 
         // ---- Invitations ----
@@ -204,25 +270,25 @@ namespace Frameworks.Scripts.Core.Social
             var id = InviteeId.Value?.Trim() ?? string.Empty;
             if (!Guid.TryParse(id, out var guid) || guid == Guid.Empty)
             {
-                SetStatus("Enter the player ID of the person you want to invite.");
+                ShowError("Enter the player ID of the person you want to invite.");
                 return;
             }
 
             var message = InviteMessage.Value?.Trim();
             if (await RunAsync(token => GroupApi.InviteAsync(_groupId, guid.ToString("D"),
-                    asAdmin ? GroupRoleNames.Admin : GroupRoleNames.Member, message, token), "Invitation sent."))
+                    asAdmin ? GroupRoleNames.Admin : GroupRoleNames.Member, message, token)))
             {
                 InviteeId.Value = string.Empty;
                 InviteMessage.Value = string.Empty;
+                _isInviteOpen.Value = false;
                 if (_tab.Value == GroupDetailTab.Invitations)
-                    await RunAsync(LoadTabAsync);
+                    await LoadAsync(LoadTabAsync);
             }
         }
 
         public async UniTask CancelInvitationAsync(GroupInvitationInfo invitation)
         {
-            if (await RunAsync(token => GroupApi.CancelInvitationAsync(invitation.Id, token),
-                    $"Withdrew the invitation to {invitation.InviteeName}."))
+            if (await RunAsync(token => GroupApi.CancelInvitationAsync(invitation.Id, token)))
                 _invitations.Value = Without(_invitations.Value, item => item.Id == invitation.Id);
         }
 
@@ -230,8 +296,7 @@ namespace Frameworks.Scripts.Core.Social
 
         public async UniTask AcceptJoinRequestAsync(GroupJoinRequestInfo request)
         {
-            if (await RunAsync(token => GroupApi.AcceptJoinRequestAsync(request.Id, token),
-                    $"{request.RequesterName} joined the group."))
+            if (await RunAsync(token => GroupApi.AcceptJoinRequestAsync(request.Id, token)))
             {
                 _joinRequests.Value = Without(_joinRequests.Value, item => item.Id == request.Id);
                 await AfterChangeAsync();
@@ -240,21 +305,17 @@ namespace Frameworks.Scripts.Core.Social
 
         public async UniTask RejectJoinRequestAsync(GroupJoinRequestInfo request)
         {
-            if (await RunAsync(token => GroupApi.RejectJoinRequestAsync(request.Id, token),
-                    $"Rejected {request.RequesterName}."))
+            if (await RunAsync(token => GroupApi.RejectJoinRequestAsync(request.Id, token)))
                 _joinRequests.Value = Without(_joinRequests.Value, item => item.Id == request.Id);
         }
 
         // ---- Helpers ----
 
-        // Reloads this page and tells other pages (the group list) to reload, keeping the status message.
+        // Reloads this page and tells other pages (the group list) to reload.
         private async UniTask AfterChangeAsync()
         {
-            var status = Status.CurrentValue;
             GroupApi.NotifyChanged();
             await RefreshAsync();
-            if (string.IsNullOrEmpty(Status.CurrentValue))
-                SetStatus(status);
         }
 
         private void CloseAfterChange()

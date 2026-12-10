@@ -6,7 +6,14 @@ using Object = UnityEngine.Object;
 
 namespace Frameworks.Scripts.Utils
 {
-    public abstract class GlobalSingletonBase : MonoBehaviour
+    public interface ISingleton
+    {
+        public void OnInstanceInitialize();
+
+        public void OnInstanceDestroy();
+    }
+    
+    public abstract class AutoRegisterGlobalSingletonBase : MonoBehaviour, ISingleton
     {
         public abstract void Initialize();
         
@@ -21,7 +28,7 @@ namespace Frameworks.Scripts.Utils
         }
     }
     
-    public abstract class SceneSingletonBase : MonoBehaviour
+    public abstract class AutoRegisterSceneSingletonBase : MonoBehaviour, ISingleton
     {
         public abstract void Initialize();
         
@@ -46,13 +53,13 @@ namespace Frameworks.Scripts.Utils
                 .SelectMany(assembly => assembly.GetTypes());
             foreach (var type in singletonTypes)
             {
-                if (!type.IsSubclassOf(typeof(GlobalSingletonBase)) || type.IsAbstract) 
+                if (!type.IsSubclassOf(typeof(AutoRegisterGlobalSingletonBase)) || type.IsAbstract) 
                     continue;
-                var instance = FindFirstObjectByType(type) as GlobalSingletonBase;
+                var instance = FindFirstObjectByType(type) as AutoRegisterGlobalSingletonBase;
                 if (instance == null)
                 {
                     var gameObject = new GameObject(type.Name);
-                    instance = gameObject.AddComponent(type) as GlobalSingletonBase;
+                    instance = gameObject.AddComponent(type) as AutoRegisterGlobalSingletonBase;
                     instance!.Initialize();
                 }
             }
@@ -61,14 +68,14 @@ namespace Frameworks.Scripts.Utils
             {
                 var sceneSingletonTypes = AppDomain.CurrentDomain.GetAssemblies()
                     .SelectMany(assembly => assembly.GetTypes())
-                    .Where(type => type.IsSubclassOf(typeof(SceneSingletonBase)) && !type.IsAbstract);
+                    .Where(type => type.IsSubclassOf(typeof(AutoRegisterSceneSingletonBase)) && !type.IsAbstract);
                 foreach (var type in sceneSingletonTypes)
                 {
-                    var instance = FindFirstObjectByType(type) as SceneSingletonBase;
+                    var instance = FindFirstObjectByType(type) as AutoRegisterSceneSingletonBase;
                     if (instance == null)
                     {
                         var gameObject = new GameObject(type.Name);
-                        instance = gameObject.AddComponent(type) as SceneSingletonBase;
+                        instance = gameObject.AddComponent(type) as AutoRegisterSceneSingletonBase;
                         instance!.Initialize();
                     }
                 }
@@ -76,7 +83,7 @@ namespace Frameworks.Scripts.Utils
         }
     }
     
-    public abstract class GlobalSingleton<T> : GlobalSingletonBase where T : GlobalSingleton<T>
+    public abstract class AutoRegisterGlobalSingleton<T> : AutoRegisterGlobalSingletonBase where T : AutoRegisterGlobalSingleton<T>
     {
         public static T Instance { get; private set; }
 
@@ -109,7 +116,7 @@ namespace Frameworks.Scripts.Utils
         }
     }
     
-    public abstract class SceneSingleton<T> : SceneSingletonBase where T : SceneSingleton<T>
+    public abstract class AutoRegisterSceneSingleton<T> : AutoRegisterSceneSingletonBase where T : AutoRegisterSceneSingleton<T>
     {
         public static T Instance { get; private set; }
         
@@ -137,6 +144,87 @@ namespace Frameworks.Scripts.Utils
             {
                 OnInstanceDestroy();
                 Instance = null; // clear the instance reference when the singleton is destroyed
+            }
+        }
+    }
+    
+    public abstract class GlobalSingleton<T> : MonoBehaviour where T : GlobalSingleton<T>
+    {
+        private static T _instance;
+        private static readonly object Lock = new();
+
+        public static T Instance => _instance;
+        
+        public virtual void OnInstanceInitialize()
+        {
+            // Optional method to be overridden by derived classes for additional initialization logic
+        }
+
+        public virtual void OnInstanceDestroy()
+        {
+            // Optional method to be overridden by derived classes for additional cleanup logic
+        }
+        
+        public virtual void Awake()
+        {
+            lock (Lock)
+            {
+                if (_instance == null)
+                {
+                    _instance = (T)this;
+                    DontDestroyOnLoad(gameObject);
+                }
+                else if (_instance != this)
+                {
+                    Destroy(gameObject); // remove duplicate instances
+                }
+            }
+        }
+    }
+    
+    
+    public abstract class SceneSingleton<T> : MonoBehaviour where T : SceneSingleton<T>, ISingleton
+    {
+        private static T _instance;
+        private static readonly object Lock = new();
+        
+        public virtual void OnInstanceInitialize()
+        {
+            // Optional method to be overridden by derived classes for additional initialization logic
+        }
+
+        public virtual void OnInstanceDestroy()
+        {
+            // Optional method to be overridden by derived classes for additional cleanup logic
+        }
+
+        public static T Instance => _instance;
+        
+        public virtual void Awake()
+        {
+            lock (Lock)
+            {
+                if (_instance == null)
+                {
+                    _instance = (T)this;
+                    OnInstanceInitialize();
+                }
+                else if (_instance != this)
+                {
+                    Destroy(gameObject); // remove duplicate instances
+                }
+            }
+        }
+        
+        public virtual void OnDestroy()
+        {
+            lock (Lock)
+            {
+                if (_instance == this)
+                {
+                    OnInstanceDestroy();
+                    _instance = null; // clear the instance reference when the singleton is destroyed
+                }
             }
         }
     }

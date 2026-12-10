@@ -21,16 +21,18 @@ public sealed class GroupsGrpcService(GroupService groups, PlayerService players
     public override async Task<CreateGroupReply> CreateGroup(CreateGroupRequest request, ServerCallContext context)
     {
         var playerId = await PlayerIdAsync(context);
-        var groupId = await groups.CreateGroupAsync(playerId, request.Name, request.Description, context.CancellationToken);
+        var groupId = await groups.CreateGroupAsync(playerId, request.Name, request.Description,
+            request.HasVisibility ? request.Visibility : null, context.CancellationToken);
         return new CreateGroupReply { GroupId = groupId.ToString("D") };
     }
 
     public override async Task<GroupList> SearchGroups(SearchGroupsRequest request, ServerCallContext context)
     {
-        await PlayerIdAsync(context);
-        var list = await groups.SearchGroupsAsync(request.Query, context.CancellationToken);
+        var list = await groups.SearchGroupsAsync(await PlayerIdAsync(context), request.Query,
+            context.CancellationToken);
         var reply = new GroupList();
-        reply.Groups.AddRange(list.Select(item => item.Group.ToInfo(item.MemberCount, groups.MaxMembersPerGroup)));
+        reply.Groups.AddRange(list.Select(item =>
+            item.Group.ToInfo(item.MemberCount, groups.MaxMembersPerGroup, item.MyRole)));
         return reply;
     }
 
@@ -72,6 +74,7 @@ public sealed class GroupsGrpcService(GroupService groups, PlayerService players
         await groups.UpdateGroupAsync(await PlayerIdAsync(context), groupId,
             request.HasName ? request.Name : null,
             request.HasDescription ? request.Description : null,
+            request.HasVisibility ? request.Visibility : null,
             context.CancellationToken);
         return Done;
     }

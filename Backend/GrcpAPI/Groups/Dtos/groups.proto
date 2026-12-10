@@ -14,7 +14,7 @@ import "google/protobuf/empty.proto";
 service Groups {
   // POST /groups. The caller becomes the owner.
   rpc CreateGroup (CreateGroupRequest) returns (CreateGroupReply);
-  // GET /groups?q=. First 20 groups by name.
+  // GET /groups?q=. First 20 public groups by name; my_role is set on the ones the caller is in.
   rpc SearchGroups (SearchGroupsRequest) returns (GroupList);
   // GET /groups/mine. Includes my_role.
   rpc ListMyGroups (ListMyGroupsRequest) returns (GroupList);
@@ -51,7 +51,7 @@ service Groups {
   rpc RejectInvitation (InvitationIdRequest) returns (google.protobuf.Empty);
   rpc CancelInvitation (InvitationIdRequest) returns (google.protobuf.Empty);
 
-  // POST /groups/{group_id}/join-requests.
+  // POST /groups/{group_id}/join-requests. PERMISSION_DENIED for a private group.
   rpc RequestToJoin (JoinRequestRequest) returns (RequestToJoinReply);
   // GET /groups/{group_id}/join-requests. Pending; owner or admin.
   rpc ListGroupJoinRequests (GroupIdRequest) returns (JoinRequestList);
@@ -68,6 +68,8 @@ message CreateGroupRequest {
   string name = 1;
   // At most 500 characters.
   string description = 2;
+  // Public (default) or Private, exact case. Private groups are left out of search and refuse join requests.
+  optional string visibility = 3;
 }
 
 message CreateGroupReply {
@@ -88,6 +90,8 @@ message UpdateGroupRequest {
   string group_id = 1;
   optional string name = 2;
   optional string description = 3;
+  // Public or Private, exact case.
+  optional string visibility = 4;
 }
 
 // Timestamps are Unix milliseconds, as in the REST API.
@@ -100,10 +104,12 @@ message GroupInfo {
   int32 member_count = 6;
   int32 max_members = 7;
   int64 created_at = 8;
-  // The caller's role; only set by ListMyGroups.
+  // The caller's role; set by ListMyGroups, and by SearchGroups for groups the caller is in.
   optional string my_role = 9;
   // The group's chat room (created with the group).
   string chat_room_id = 10;
+  // Public or Private.
+  string visibility = 11;
 }
 
 message GetRolesRequest {}

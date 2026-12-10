@@ -11,7 +11,7 @@ using UnityEngine.UI;
 namespace Frameworks.Scripts.Core.Social
 {
     // Prefab page (Prefabs/Pages/FriendRequestsPage); opened with UIManager.ShowPage<FriendRequestsPage>().
-    public class FriendRequestsPage : UIViewPage<FriendRequestsPageViewModel>
+    public class FriendRequestsPage : BackendPage<FriendRequestsPageViewModel>
     {
         [Header("Header")]
         [SerializeField] private Button backButton;
@@ -22,14 +22,13 @@ namespace Frameworks.Scripts.Core.Social
         [SerializeField] private Button sentTab;
 
         [Header("List")]
-        [SerializeField] private TMP_Text statusLabel;
         [SerializeField] private RectTransform listContent;
         [SerializeField] private TMP_Text emptyLabel;
         [SerializeField] private FriendRequestRow rowPrefab;
 
         private readonly List<ListRow> _rows = new();
 
-        protected override void Bind()
+        protected override void BindPage()
         {
             ViewModel.Direction.Subscribe(direction =>
             {
@@ -38,7 +37,6 @@ namespace Frameworks.Scripts.Core.Social
                 UIUtil.SetTabSelected(sentTab, !received);
                 emptyLabel.text = received ? "No pending requests." : "You have no pending sent requests.";
             }).AddTo(this);
-            statusLabel.BindStatus(ViewModel.Status, this);
             ViewModel.Requests.Subscribe(Render).AddTo(this);
             ViewModel.IsBusy.Subscribe(busy =>
             {
@@ -61,7 +59,7 @@ namespace Frameworks.Scripts.Core.Social
         {
             _rows.Clear();
             UIUtil.ClearExcept(listContent, emptyLabel.gameObject);
-            emptyLabel.gameObject.SetActive(requests.Count == 0);
+            SetEmpty(emptyLabel, requests.Count == 0);
 
             var received = ViewModel.Direction.CurrentValue == FriendRequestDirection.Received;
             foreach (var request in requests)

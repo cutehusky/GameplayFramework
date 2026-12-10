@@ -1,5 +1,6 @@
 using LinqToDB;
 using LinqToDB.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using Service.PlayerModule.Models;
 using Service.PlayerModule.Policies;
 using Service.PlayerModule.Repositories;
@@ -41,6 +42,44 @@ public sealed class PlayerService(IPlayerRepository players, AppDbContext db, IU
         return player ?? throw new ServiceException(404, $"Player {playerId} not found.");
     }
     
+    // Active players whose name contains the text (case-insensitive), or the player with that exact ID, sorted by
+    // name, first page only. Leaves out the caller and players blocked either way; IsFriend marks the caller's
+    // friends.
+    public async Task<List<(Player Player, bool IsFriend)>> SearchPlayersAsync(string authId, string? query,
+        CancellationToken cancellationToken)
+    {
+        var callerId = await GetRequiredActivePlayerIdAsync(authId, cancellationToken);
+        var text = query?.Trim() ?? string.Empty;
+        var candidates = db.Players.AsNoTracking()
+            .Where(p => p.Status == PlayerStatus.Active && p.Id != callerId)
+            .Where(p => !db.BlacklistEntries.Any(b =>
+                (b.PlayerId == callerId && b.BlockedPlayerId == p.Id) ||
+                (b.PlayerId == p.Id && b.BlockedPlayerId == callerId)));
+        if (Guid.TryParse(text, out var playerId))
+            candidates = candidates.Where(p => p.Id == playerId);
+        else if (text.Length < PlayerModelLimits.SearchMinLength)
+            throw new ServiceException(400,
+                $"Enter at least {PlayerModelLimits.SearchMinLength} characters of the name, or a player ID.");
+        else
+        {
+            var pattern = "%" + text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+            candidates = candidates.Where(p => EF.Functions.ILike(p.Name, pattern, "\\"));
+        }
+
+        // EF's ToListAsync, named in full: LinqToDB has one with the same signature.
+        var rows = await EntityFrameworkQueryableExtensions.ToListAsync(candidates
+            .OrderBy(p => p.Name)
+            .ThenBy(p => p.Id)
+            .Take(PlayerModelLimits.SearchPageSize)
+            .Select(p => new
+            {
+                Player = p,
+                IsFriend = db.Friends.Any(f =>
+                    (f.PlayerId == callerId && f.FriendId == p.Id) || (f.PlayerId == p.Id && f.FriendId == callerId)),
+            }), cancellationToken);
+        return rows.Select(r => (r.Player, r.IsFriend)).ToList();
+    }
+
     // Changes the player's own name, avatar and/or profile background; null leaves a field unchanged.
     // IUserProfilePolicy decides which values are allowed. Returns the updated profile.
     public async Task<Player> UpdateProfileAsync(string authId, string? name, string? avatarId, string? backgroundId,

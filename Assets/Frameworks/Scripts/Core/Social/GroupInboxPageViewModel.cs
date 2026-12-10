@@ -13,7 +13,7 @@ namespace Frameworks.Scripts.Core.Social
     }
 
     // The player's pending group invitations (accept/reject) and the join requests they sent (cancel).
-    public class GroupInboxPageViewModel : SocialPageViewModel
+    public class GroupInboxPageViewModel : BackendPageViewModel
     {
         private readonly ReactiveProperty<GroupInboxTab> _tab = new(GroupInboxTab.Invitations);
         private readonly ReactiveProperty<IReadOnlyList<GroupInvitationInfo>> _invitations =
@@ -39,14 +39,13 @@ namespace Frameworks.Scripts.Core.Social
             if (IsBusy.CurrentValue || _tab.Value == tab)
                 return;
             _tab.Value = tab;
-            SetStatus(string.Empty);
             RefreshAsync().Forget();
         }
 
         public async UniTask RefreshAsync()
         {
             var tab = _tab.Value;
-            await RunAsync(async token =>
+            await LoadAsync(async token =>
             {
                 if (tab == GroupInboxTab.Invitations)
                 {
@@ -65,8 +64,7 @@ namespace Frameworks.Scripts.Core.Social
 
         public async UniTask AcceptAsync(GroupInvitationInfo invitation)
         {
-            if (!await RunAsync(token => GroupApi.AcceptInvitationAsync(invitation.Id, token),
-                    $"You joined {invitation.GroupName}."))
+            if (!await RunAsync(token => GroupApi.AcceptInvitationAsync(invitation.Id, token)))
                 return;
             _invitations.Value = Without(_invitations.Value, item => item.Id == invitation.Id);
             GroupApi.NotifyChanged();
@@ -74,15 +72,13 @@ namespace Frameworks.Scripts.Core.Social
 
         public async UniTask RejectAsync(GroupInvitationInfo invitation)
         {
-            if (await RunAsync(token => GroupApi.RejectInvitationAsync(invitation.Id, token),
-                    $"Declined the invitation to {invitation.GroupName}."))
+            if (await RunAsync(token => GroupApi.RejectInvitationAsync(invitation.Id, token)))
                 _invitations.Value = Without(_invitations.Value, item => item.Id == invitation.Id);
         }
 
         public async UniTask CancelAsync(GroupJoinRequestInfo request)
         {
-            if (await RunAsync(token => GroupApi.CancelJoinRequestAsync(request.Id, token),
-                    $"Cancelled your request to join {request.GroupName}."))
+            if (await RunAsync(token => GroupApi.CancelJoinRequestAsync(request.Id, token)))
                 _joinRequests.Value = Without(_joinRequests.Value, item => item.Id == request.Id);
         }
 

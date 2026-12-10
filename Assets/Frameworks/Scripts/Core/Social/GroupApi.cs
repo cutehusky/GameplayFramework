@@ -19,10 +19,21 @@ namespace Frameworks.Scripts.Core.Social
         public int MemberCount { get; set; }
         public int MaxMembers { get; set; }
         public long CreatedAt { get; set; }
-        // The caller's role (Owner, Admin, Member); only set by ListMyGroupsAsync.
+        // The caller's role (Owner, Admin, Member); set by ListMyGroupsAsync, and by
+        // SearchGroupsAsync for groups the caller is in; null when the caller is not a member.
         public string MyRole { get; set; }
         // The group's chat room, created with the group.
         public string ChatRoomId { get; set; }
+        // GroupVisibility.Public or Private.
+        public string Visibility { get; set; }
+        public bool IsPrivate => Visibility == GroupVisibility.Private;
+    }
+
+    // Private groups are left out of search and refuse join requests; players join them by invitation only.
+    public static class GroupVisibility
+    {
+        public const string Public = "Public";
+        public const string Private = "Private";
     }
 
     public sealed class GroupMemberInfo
@@ -96,12 +107,17 @@ namespace Frameworks.Scripts.Core.Social
         // ---- Groups ----
 
         // Returns the new group's ID; the caller becomes its owner.
+        // visibility: GroupVisibility.Public or Private; null lets the server use Public.
         public static async UniTask<string> CreateGroupAsync(string name, string description,
-            CancellationToken cancellationToken = default) =>
-            ReadId(await Api.PostJsonAsync<string>("/groups",
-                JsonConvert.SerializeObject(new { name, description }), cancellationToken));
+            string visibility = null, CancellationToken cancellationToken = default)
+        {
+            var body = new JObject { ["name"] = name, ["description"] = description };
+            if (visibility != null) body["visibility"] = visibility;
+            return ReadId(await Api.PostJsonAsync<string>("/groups", body.ToString(Formatting.None),
+                cancellationToken));
+        }
 
-        // Groups whose name contains query (first 20 by name); empty query lists the first 20.
+        // Public groups whose name contains query (first 20 by name); empty query lists the first 20.
         public static async UniTask<List<GroupInfo>> SearchGroupsAsync(string query,
             CancellationToken cancellationToken = default)
         {
@@ -120,12 +136,14 @@ namespace Frameworks.Scripts.Core.Social
                 await Api.GetAsync<string>($"/groups/{Id(groupId)}", cancellationToken: cancellationToken));
 
         // Null keeps the current value.
+        // Null fields are left unchanged.
         public static UniTask UpdateGroupAsync(string groupId, string name, string description,
-            CancellationToken cancellationToken = default)
+            string visibility = null, CancellationToken cancellationToken = default)
         {
             var body = new JObject();
             if (name != null) body["name"] = name;
             if (description != null) body["description"] = description;
+            if (visibility != null) body["visibility"] = visibility;
             return Api.PatchJsonAsync<string>($"/groups/{Id(groupId)}", body.ToString(Formatting.None),
                 cancellationToken);
         }

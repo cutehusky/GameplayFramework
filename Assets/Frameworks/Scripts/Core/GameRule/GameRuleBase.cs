@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace Frameworks.Scripts.Core.GameRule
 {
-    public class GameRuleBase: SceneSingleton<GameRuleBase>
+    public class GameRuleBase: AutoRegisterSceneSingleton<GameRuleBase>
     {
         public override void OnInstanceDestroy()
         {

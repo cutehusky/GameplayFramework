@@ -11,7 +11,7 @@ namespace Frameworks.Scripts.Core.Profile
 {
     // Prefab page (Prefabs/Pages/PlayerProfilePage); opened with PlayerProfilePage.Show(playerId).
     // Shows a player's avatar, background and name; the own profile also gets the editor.
-    public class PlayerProfilePage : UIViewPage<PlayerProfilePageViewModel>
+    public class PlayerProfilePage : BackendPage<PlayerProfilePageViewModel>
     {
         [Header("Header")]
         [SerializeField] private Button backButton;
@@ -34,7 +34,6 @@ namespace Frameworks.Scripts.Core.Profile
         [SerializeField] private Button saveButton;
         [SerializeField] private Button resetButton;
 
-        [SerializeField] private TMP_Text statusLabel;
 
         private readonly List<AppearanceOption> _avatarOptions = new();
         private readonly List<AppearanceOption> _backgroundOptions = new();
@@ -49,7 +48,7 @@ namespace Frameworks.Scripts.Core.Profile
 
         public void Open(string playerId) => ViewModel.Open(playerId);
 
-        protected override void Bind()
+        protected override void BindPage()
         {
             nameInput.BindTo(ViewModel.NameDraft, this);
 
@@ -83,7 +82,6 @@ namespace Frameworks.Scripts.Core.Profile
                 _avatarOptions, true)).AddTo(this);
             ViewModel.BackgroundOptions.Subscribe(ids => BuildOptions(ids, backgroundOptionsContent,
                 backgroundOptionPrefab, _backgroundOptions, false)).AddTo(this);
-            statusLabel.BindStatus(ViewModel.Status, this);
             ViewModel.IsBusy.CombineLatest(ViewModel.HasChanges, (busy, changed) => (busy, changed))
                 .Subscribe(state =>
                 {

@@ -5,13 +5,14 @@ using Frameworks.Scripts.UI;
 using R3;
 using TMPro;
 using UnityEngine;
+using UnityEngine.Serialization;
 using UnityEngine.UI;
 
 namespace Frameworks.Scripts.Core.Social
 {
     // Prefab page (Prefabs/Pages/GroupsPage); opened with UIManager.ShowPage<GroupsPage>().
     // My groups / Search tabs, a create-group form, and "Request to join" on search results.
-    public class GroupsPage : UIViewPage<GroupsPageViewModel>
+    public class GroupsPage : BackendPage<GroupsPageViewModel>
     {
         [Header("Header")]
         [SerializeField] private Button backButton;
@@ -19,9 +20,10 @@ namespace Frameworks.Scripts.Core.Social
         [SerializeField] private Button createToggleButton;
 
         [Header("Create form")]
-        [SerializeField] private GameObject createForm;
+        [SerializeField] private ModalDialog createDialog;
         [SerializeField] private TMP_InputField nameInput;
         [SerializeField] private TMP_InputField descriptionInput;
+        [FormerlySerializedAs("visibilityPicker")] [SerializeField] private ChoicePicker visibilityPicker;
         [SerializeField] private Button createButton;
 
         [Header("Tabs and search")]
@@ -30,18 +32,21 @@ namespace Frameworks.Scripts.Core.Social
         [SerializeField] private Button refreshButton;
         [SerializeField] private GameObject searchBar;
         [SerializeField] private TMP_InputField searchInput;
-        [SerializeField] private TMP_InputField joinMessageInput;
         [SerializeField] private Button searchButton;
 
         [Header("List")]
-        [SerializeField] private TMP_Text statusLabel;
         [SerializeField] private RectTransform listContent;
         [SerializeField] private TMP_Text emptyLabel;
         [SerializeField] private GroupRow rowPrefab;
 
+        [Header("Request to join")]
+        [SerializeField] private ModalDialog joinDialog;
+        [SerializeField] private TMP_InputField joinMessageInput;
+        [SerializeField] private Button sendJoinButton;
+
         private readonly List<ListRow> _rows = new();
 
-        protected override void Bind()
+        protected override void BindPage()
         {
             nameInput.characterLimit = GroupApi.NameMaxLength;
             descriptionInput.characterLimit = GroupApi.DescriptionMaxLength;
@@ -49,13 +54,15 @@ namespace Frameworks.Scripts.Core.Social
 
             nameInput.BindTo(ViewModel.NewGroupName, this);
             descriptionInput.BindTo(ViewModel.NewGroupDescription, this);
+            visibilityPicker.Bind(ViewModel.NewGroupPrivate, this);
             searchInput.BindTo(ViewModel.SearchQuery, this);
             joinMessageInput.BindTo(ViewModel.JoinMessage, this);
 
             ViewModel.IsCreateOpen.Subscribe(open =>
             {
-                createForm.SetActive(open);
-                createToggleButton.SetText(open ? "Close" : "New group");
+                createDialog.SetOpen(open);
+                if (open)
+                    nameInput.ActivateInputField();
             }).AddTo(this);
             ViewModel.Tab.Subscribe(tab =>
             {
@@ -67,7 +74,6 @@ namespace Frameworks.Scripts.Core.Social
                     ? "No groups found."
                     : "You are not in a group yet. Create one or find one to join.";
             }).AddTo(this);
-            statusLabel.BindStatus(ViewModel.Status, this);
             ViewModel.Groups.Subscribe(Render).AddTo(this);
             ViewModel.IsBusy.Subscribe(busy =>
             {
@@ -79,7 +85,19 @@ namespace Frameworks.Scripts.Core.Social
 
             backButton.OnClickAsObservable().Subscribe(_ => ViewModel.Back()).AddTo(this);
             inboxButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenInbox()).AddTo(this);
-            createToggleButton.OnClickAsObservable().Subscribe(_ => ViewModel.ToggleCreate()).AddTo(this);
+            createDialog.Bind(ViewModel.CloseCreate, this);
+            joinDialog.Bind(ViewModel.CloseJoin, this);
+            ViewModel.JoiningGroup.Subscribe(group =>
+            {
+                joinDialog.SetOpen(group != null);
+                if (group == null)
+                    return;
+                joinDialog.SetTitle($"Request to join {UIUtil.EscapeRichText(group.Name)}");
+                joinMessageInput.ActivateInputField();
+            }).AddTo(this);
+            sendJoinButton.OnClickAsObservable().Subscribe(_ => ViewModel.RequestToJoinAsync().Forget()).AddTo(this);
+            joinMessageInput.onSubmit.AddListener(_ => ViewModel.RequestToJoinAsync().Forget());
+            createToggleButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenCreate()).AddTo(this);
             createButton.OnClickAsObservable().Subscribe(_ => ViewModel.CreateGroupAsync().Forget()).AddTo(this);
             mineTab.OnClickAsObservable().Subscribe(_ => ViewModel.ShowTab(GroupsTab.Mine)).AddTo(this);
             searchTab.OnClickAsObservable().Subscribe(_ => ViewModel.ShowTab(GroupsTab.Search)).AddTo(this);
@@ -92,23 +110,24 @@ namespace Frameworks.Scripts.Core.Social
         {
             _rows.Clear();
             UIUtil.ClearExcept(listContent, emptyLabel.gameObject);
-            emptyLabel.gameObject.SetActive(groups.Count == 0);
+            SetEmpty(emptyLabel, groups.Count == 0);
 
             var mine = ViewModel.Tab.CurrentValue == GroupsTab.Mine;
             foreach (var group in groups)
             {
                 var row = Instantiate(rowPrefab, listContent);
-                var role = mine && !string.IsNullOrEmpty(group.MyRole) ? $" · {group.MyRole}" : string.Empty;
+                var member = !string.IsNullOrEmpty(group.MyRole);
+                var role = member ? $" · {group.MyRole}" : string.Empty;
                 row.SetContent(group.Name,
                     $"{UIUtil.EscapeRichText(group.Name)}  <size=75%><color=#9AA3B5>{group.MemberCount}/{group.MaxMembers} members{role}</color></size>",
                     UIUtil.EscapeRichText(group.Description));
-                row.JoinButton.gameObject.SetActive(!mine);
+                row.JoinButton.gameObject.SetActive(!mine && !member);
                 row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
                 _rows.Add(row);
 
                 var item = group;
-                row.OpenButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenGroup(item)).AddTo(row);
-                row.JoinButton.OnClickAsObservable().Subscribe(_ => ViewModel.RequestToJoinAsync(item).Forget()).AddTo(row);
+                row.RowButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenGroup(item)).AddTo(row);
+                row.JoinButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenJoin(item)).AddTo(row);
             }
         }
     }

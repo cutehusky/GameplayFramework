@@ -581,7 +581,7 @@ MonoBehaviour:
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
     prefab: {fileID: 7526477345277555062, guid: e526ae8eb14ff734481b3ddb44601f71, type: 3}
-  - key: FriendsPage
+  - key: SocialPage
     address:
       m_AssetGUID: 
       m_SubObjectName: 
@@ -629,8 +629,19 @@ MonoBehaviour:
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
     prefab: {fileID: 7464172833401026645, guid: 9332b5609206656408aabc34af051a77, type: 3}
+  - key: BlockedPlayersPage
+    address:
+      m_AssetGUID: 
+      m_SubObjectName: 
+      m_SubObjectType: 
+      m_SubObjectGUID: 
+      m_EditorAssetChanged: 0
+    prefab: {fileID: 6231331697019406801, guid: b385c89bd7f3d2147977a8c9fbef4498, type: 3}
   canvas: {fileID: 1101688449}
   eventSystem: {fileID: 1872934502}
+  loadingOverlayPrefab: {fileID: 7696135065407869903, guid: a74e2d85318a71747afc9611cbab28f4, type: 3}
+  errorDialogPrefab: {fileID: 1617202979638092018, guid: b5ccbff8d88a6d24e9304d8343142802, type: 3}
+  errorTitle: Something went wrong
 --- !u!4 &1183042740
 Transform:
   m_ObjectHideFlags: 0
@@ -653,7 +664,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1183042738}
-  m_Enabled: 1
+  m_Enabled: 0
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: a44ddc76dc2b7b447b38134aa001df76, type: 3}
   m_Name: 

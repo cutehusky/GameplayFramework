@@ -17,6 +17,10 @@ public class Group
 
     public required DateTime CreatedAt { get; set; }
 
+    // GroupVisibility.Public or Private.
+    [MaxLength(GroupVisibility.MaxLength)]
+    public required string Visibility { get; set; }
+
     public List<GroupMember> Members { get; set; } = [];
     
     public required Guid ChatRoomId { get; set; }

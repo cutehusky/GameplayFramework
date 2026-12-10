@@ -16,6 +16,16 @@ namespace Frameworks.Scripts.Core.Profile
         public string BackgroundId { get; set; }
     }
 
+    // A player found by GET /players?q=: the public profile plus whether the caller and this player are friends.
+    public sealed class PlayerSearchResult
+    {
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public string AvatarId { get; set; }
+        public string BackgroundId { get; set; }
+        public bool IsFriend { get; set; }
+    }
+
     // The avatars and backgrounds players can choose from (GET /players/appearances).
     public sealed class PlayerAppearanceOptions
     {
@@ -30,6 +40,9 @@ namespace Frameworks.Scripts.Core.Profile
     // Client for the backend player profile API. Uses the signed-in AuthService client.
     public static class PlayerProfileApi
     {
+        // Shortest name query the backend accepts (a whole player ID is always accepted).
+        public const int SearchMinLength = 2;
+
         private static PlayerAppearanceOptions _options;
 
         // Raised after the signed-in player changes their profile, so open pages (e.g. Home) can update.
@@ -50,6 +63,16 @@ namespace Frameworks.Scripts.Core.Profile
             var json = await Api.GetAsync<string>($"/players/{Uri.EscapeDataString(playerId)}",
                 cancellationToken: cancellationToken);
             return JsonConvert.DeserializeObject<PlayerProfileInfo>(json);
+        }
+
+        // Up to 20 active players whose name contains query (case-insensitive), or the player with that ID.
+        // Leaves out the caller and players blocked either way.
+        public static async UniTask<List<PlayerSearchResult>> SearchPlayersAsync(string query,
+            CancellationToken cancellationToken = default)
+        {
+            var json = await Api.GetAsync<string>($"/players?q={Uri.EscapeDataString(query ?? string.Empty)}",
+                cancellationToken: cancellationToken);
+            return JsonConvert.DeserializeObject<List<PlayerSearchResult>>(json) ?? new List<PlayerSearchResult>();
         }
 
         // The options rarely change, so they are loaded once per run.

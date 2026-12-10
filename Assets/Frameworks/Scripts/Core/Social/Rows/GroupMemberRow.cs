@@ -3,15 +3,11 @@ using UnityEngine.UI;
 
 namespace Frameworks.Scripts.Core.Social
 {
-    // A group member: make admin/member, make owner and remove, shown by the viewer's role.
+    // A group member. "Manage" (shown when the viewer may change or remove this member) opens the member dialog.
     public class GroupMemberRow : ListRow
     {
-        [SerializeField] private Button roleButton;
-        [SerializeField] private Button ownerButton;
-        [SerializeField] private Button removeButton;
+        [SerializeField] private Button manageButton;
 
-        public Button RoleButton => roleButton;
-        public Button OwnerButton => ownerButton;
-        public Button RemoveButton => removeButton;
+        public Button ManageButton => manageButton;
     }
 }

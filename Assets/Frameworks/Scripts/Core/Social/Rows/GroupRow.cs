@@ -3,13 +3,14 @@ using UnityEngine.UI;
 
 namespace Frameworks.Scripts.Core.Social
 {
-    // A group in My groups or search results: open, and request to join on search results.
+    // A group in My groups or search results: tapping the row opens it; search results also offer
+    // "Request to join".
     public class GroupRow : ListRow
     {
-        [SerializeField] private Button openButton;
+        [SerializeField] private Button rowButton;
         [SerializeField] private Button joinButton;
 
-        public Button OpenButton => openButton;
+        public Button RowButton => rowButton;
         public Button JoinButton => joinButton;
     }
 }

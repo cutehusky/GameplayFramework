@@ -17,6 +17,9 @@ service Players {
   rpc GetAppearances (GetAppearancesRequest) returns (AppearancesReply);
   // GET /players/{playerId}: another player's public profile. NOT_FOUND for an unknown player.
   rpc GetPlayer (GetPlayerRequest) returns (PlayerReply);
+  // GET /players?q=: part of a name (at least 2 characters, case-insensitive) or a whole player ID. First 20
+  // active players by name, without the caller and players blocked either way. INVALID_ARGUMENT for a shorter query.
+  rpc SearchPlayers (SearchPlayersRequest) returns (PlayerSearchList);
 }
 
 message InitializePlayerRequest {}
@@ -42,6 +45,20 @@ message AppearancesReply {
 
 message GetPlayerRequest {
   string player_id = 1;
+}
+
+message SearchPlayersRequest {
+  string query = 1;
+}
+
+message PlayerSearchResult {
+  PlayerReply player = 1;
+  // Whether the caller and this player are friends.
+  bool is_friend = 2;
+}
+
+message PlayerSearchList {
+  repeated PlayerSearchResult players = 1;
 }
 
 message PlayerReply {

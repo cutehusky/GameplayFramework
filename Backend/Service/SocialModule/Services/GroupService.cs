@@ -33,10 +33,13 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     public IReadOnlyList<string> GetAllActions() => policy.GetAllActions();
 
     // Returns the new group's ID.
-    public async Task<Guid> CreateGroupAsync(Guid playerId, string name, string? description, CancellationToken token)
+    // visibility: GroupVisibility.Public (default when null) or Private.
+    public async Task<Guid> CreateGroupAsync(Guid playerId, string name, string? description, string? visibility,
+        CancellationToken token)
     {
         name = ValidateName(name);
         description = ValidateDescription(description);
+        visibility = visibility is null ? GroupVisibility.Public : ValidateVisibility(visibility);
 
         // No group lock exists yet; the player lock alone guards the creator's group count.
         await using var transaction = await db.Database.BeginTransactionAsync(token);
@@ -56,6 +59,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             Description = description,
             OwnerId = playerId,
             CreatedAt = now,
+            Visibility = visibility,
             ChatRoomId = chatRoom.Id,
             // Inserted together with the group.
             ChatRoom = chatRoom,
@@ -84,11 +88,14 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         return (result.Group, result.Count);
     }
 
-    // Groups whose name contains the text (case-insensitive), first page only.
-    public async Task<List<(Group Group, int MemberCount)>> SearchGroupsAsync(string? query, CancellationToken token)
+    // Groups whose name contains the text (case-insensitive), first page only, with the caller's role in each
+    // (null where the caller is not a member).
+    public async Task<List<(Group Group, int MemberCount, string? MyRole)>> SearchGroupsAsync(Guid playerId,
+        string? query, CancellationToken token)
     {
         var text = query?.Trim() ?? string.Empty;
-        var groups = db.Groups.AsNoTracking();
+        // Private groups are never listed.
+        var groups = db.Groups.AsNoTracking().Where(g => g.Visibility == GroupVisibility.Public);
         if (text.Length > 0)
         {
             var pattern = "%" + text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
@@ -97,9 +104,15 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         var rows = await groups
             .OrderBy(g => g.Name)
             .Take(GroupModelLimits.SearchPageSize)
-            .Select(g => new { Group = g, g.Owner, Count = g.Members.Count })
+            .Select(g => new
+            {
+                Group = g,
+                g.Owner,
+                Count = g.Members.Count,
+                MyRole = g.Members.Where(m => m.PlayerId == playerId).Select(m => m.Role).FirstOrDefault(),
+            })
             .ToListAsync(token);
-        return rows.Select(r => { r.Group.Owner = r.Owner; return (r.Group, r.Count); }).ToList();
+        return rows.Select(r => { r.Group.Owner = r.Owner; return (r.Group, r.Count, (string?)r.MyRole); }).ToList();
     }
 
     // The caller's groups with their role in each.
@@ -114,13 +127,16 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         return rows.Select(r => { r.Group.Owner = r.Owner; return (r.Group, r.Count, r.Role); }).ToList();
     }
 
+    // Null fields are left unchanged. Making a group private keeps its pending join requests; admins can still
+    // accept or reject them.
     public async Task UpdateGroupAsync(Guid playerId, Guid groupId, string? name, string? description,
-        CancellationToken token)
+        string? visibility, CancellationToken token)
     {
-        if (name is null && description is null)
+        if (name is null && description is null && visibility is null)
             throw new GroupException(400, "Nothing to update.");
         var newName = name is null ? null : ValidateName(name);
         var newDescription = description is null ? null : ValidateDescription(description);
+        var newVisibility = visibility is null ? null : ValidateVisibility(visibility);
 
         await InGroupTransactionAsync(groupId, async () =>
         {
@@ -128,6 +144,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             var group = await db.Groups.FirstAsync(g => g.Id == groupId, token);
             if (newName is not null) group.Name = newName;
             if (newDescription is not null) group.Description = newDescription;
+            if (newVisibility is not null) group.Visibility = newVisibility;
         }, token);
     }
 
@@ -351,11 +368,13 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         var requestId = Guid.CreateVersion7();
         await InGroupTransactionAsync(groupId, async () =>
         {
-            if (!await db.Groups.AnyAsync(g => g.Id == groupId, token))
-                throw new GroupException(404, "Group not found.");
+            var visibility = await db.Groups.Where(g => g.Id == groupId).Select(g => g.Visibility)
+                .FirstOrDefaultAsync(token) ?? throw new GroupException(404, "Group not found.");
             await LockPlayerAsync(playerId, token);
             if (await FindMemberAsync(groupId, playerId, token) is not null)
                 throw new GroupException(409, "You are already a member of this group.");
+            if (visibility != GroupVisibility.Public)
+                throw new GroupException(403, "This group is private. A member has to invite you.");
             if (await db.GroupJoinRequests.AnyAsync(r => r.GroupId == groupId && r.RequesterId == playerId &&
                     r.AcceptedAt == null && r.RejectedAt == null && r.CancelledAt == null, token))
                 throw new GroupException(409, "You already asked to join this group.");
@@ -570,6 +589,16 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         if (name.Length is 0 or > GroupModelLimits.NameMaxLength)
             throw new GroupException(400, $"The group name must be 1-{GroupModelLimits.NameMaxLength} characters.");
         return name;
+    }
+
+    // Trimmed; GroupVisibility.Public or Private, exact case.
+    private static string ValidateVisibility(string visibility)
+    {
+        visibility = visibility.Trim();
+        if (!GroupVisibility.IsValid(visibility))
+            throw new GroupException(400,
+                $"visibility must be {GroupVisibility.Public} or {GroupVisibility.Private}.");
+        return visibility;
     }
 
     // Trimmed (null becomes empty), then checked by IGroupPolicy.ValidateDescription.

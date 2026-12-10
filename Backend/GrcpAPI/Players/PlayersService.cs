@@ -63,4 +63,14 @@ public sealed class PlayersService(PlayerService playerService, IUserProfilePoli
         var player = await playerService.GetRequiredPlayerAsync(playerId, context.CancellationToken);
         return player.ToReply();
     }
+
+    public override async Task<PlayerSearchList> SearchPlayers(SearchPlayersRequest request, ServerCallContext context)
+    {
+        var list = await playerService.SearchPlayersAsync(GrpcCalls.AuthId(context), request.Query,
+            context.CancellationToken);
+        var reply = new PlayerSearchList();
+        reply.Players.AddRange(list.Select(item =>
+            new PlayerSearchResult { Player = item.Player.ToReply(), IsFriend = item.IsFriend }));
+        return reply;
+    }
 }

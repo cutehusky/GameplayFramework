@@ -12,7 +12,7 @@ namespace Frameworks.Scripts.Core.Social
 {
     // Prefab page (Prefabs/Pages/GroupInboxPage); opened with UIManager.ShowPage<GroupInboxPage>().
     // Invitations received (accept/reject) and the player's own join requests (cancel).
-    public class GroupInboxPage : UIViewPage<GroupInboxPageViewModel>
+    public class GroupInboxPage : BackendPage<GroupInboxPageViewModel>
     {
         [Header("Header")]
         [SerializeField] private Button backButton;
@@ -23,7 +23,6 @@ namespace Frameworks.Scripts.Core.Social
         [SerializeField] private Button requestsTab;
 
         [Header("List")]
-        [SerializeField] private TMP_Text statusLabel;
         [SerializeField] private RectTransform listContent;
         [SerializeField] private TMP_Text emptyLabel;
         [SerializeField] private GroupInvitationRow invitationRowPrefab;
@@ -32,7 +31,7 @@ namespace Frameworks.Scripts.Core.Social
         private readonly List<ListRow> _rows = new();
         private bool _bound;
 
-        protected override void Bind()
+        protected override void BindPage()
         {
             ViewModel.Tab.Subscribe(tab =>
             {
@@ -42,7 +41,6 @@ namespace Frameworks.Scripts.Core.Social
             }).AddTo(this);
             ViewModel.Invitations.Subscribe(_ => Render()).AddTo(this);
             ViewModel.JoinRequests.Subscribe(_ => Render()).AddTo(this);
-            statusLabel.BindStatus(ViewModel.Status, this);
             ViewModel.IsBusy.Subscribe(busy =>
             {
                 refreshButton.interactable = !busy;
@@ -77,7 +75,7 @@ namespace Frameworks.Scripts.Core.Social
         private void RenderInvitations(IReadOnlyList<GroupInvitationInfo> invitations)
         {
             emptyLabel.text = "No pending group invitations.";
-            emptyLabel.gameObject.SetActive(invitations.Count == 0);
+            SetEmpty(emptyLabel, invitations.Count == 0);
             foreach (var invitation in invitations)
             {
                 var row = AddRow(invitationRowPrefab);
@@ -96,7 +94,7 @@ namespace Frameworks.Scripts.Core.Social
         private void RenderJoinRequests(IReadOnlyList<GroupJoinRequestInfo> requests)
         {
             emptyLabel.text = "You have no pending join requests.";
-            emptyLabel.gameObject.SetActive(requests.Count == 0);
+            SetEmpty(emptyLabel, requests.Count == 0);
             foreach (var request in requests)
             {
                 var row = AddRow(joinRequestRowPrefab);

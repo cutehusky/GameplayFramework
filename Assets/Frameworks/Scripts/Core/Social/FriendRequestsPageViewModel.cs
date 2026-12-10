@@ -1,12 +1,13 @@
 using System;
 using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
+using Frameworks.Scripts.Core.UI;
 using R3;
 
 namespace Frameworks.Scripts.Core.Social
 {
     // Pending friend requests: received ones can be accepted or rejected, sent ones cancelled.
-    public class FriendRequestsPageViewModel : SocialPageViewModel
+    public class FriendRequestsPageViewModel : BackendPageViewModel
     {
         private readonly ReactiveProperty<FriendRequestDirection> _direction = new(FriendRequestDirection.Received);
         private readonly ReactiveProperty<IReadOnlyList<FriendRequestInfo>> _requests =
@@ -29,14 +30,13 @@ namespace Frameworks.Scripts.Core.Social
                 return;
             _direction.Value = direction;
             _requests.Value = Array.Empty<FriendRequestInfo>();
-            SetStatus(string.Empty);
             RefreshAsync().Forget();
         }
 
         public async UniTask RefreshAsync()
         {
             var direction = _direction.Value;
-            await RunAsync(async token =>
+            await LoadAsync(async token =>
             {
                 var requests = await FriendApi.ListRequestsAsync(direction, cancellationToken: token);
                 // Newest first.
@@ -48,22 +48,19 @@ namespace Frameworks.Scripts.Core.Social
 
         public async UniTask AcceptAsync(FriendRequestInfo request)
         {
-            if (await RunAsync(token => FriendApi.AcceptRequestAsync(request.Id, token),
-                    $"You are now friends with {OtherName(request)}."))
+            if (await RunAsync(token => FriendApi.AcceptRequestAsync(request.Id, token)))
                 RemoveFromList(request);
         }
 
         public async UniTask RejectAsync(FriendRequestInfo request)
         {
-            if (await RunAsync(token => FriendApi.RejectRequestAsync(request.Id, token),
-                    $"Rejected the request from {OtherName(request)}."))
+            if (await RunAsync(token => FriendApi.RejectRequestAsync(request.Id, token)))
                 RemoveFromList(request);
         }
 
         public async UniTask CancelAsync(FriendRequestInfo request)
         {
-            if (await RunAsync(token => FriendApi.CancelRequestAsync(request.Id, token),
-                    $"Cancelled the request to {OtherName(request)}."))
+            if (await RunAsync(token => FriendApi.CancelRequestAsync(request.Id, token)))
                 RemoveFromList(request);
         }
 

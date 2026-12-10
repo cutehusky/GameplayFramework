@@ -2,10 +2,11 @@ namespace RestfulAPI.Groups.Dtos;
 
 // Request bodies of the group endpoints.
 
-public record CreateGroupBody(string Name, string? Description);
+// Visibility: Public (default) or Private, exact case. Private groups are left out of search and refuse join requests.
+public record CreateGroupBody(string Name, string? Description, string? Visibility);
 
 // Null fields are left unchanged.
-public record UpdateGroupBody(string? Name, string? Description);
+public record UpdateGroupBody(string? Name, string? Description, string? Visibility);
 
 // Admin or Member.
 public record RoleBody(string Role);
