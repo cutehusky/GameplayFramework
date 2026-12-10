@@ -1,0 +1,81 @@
+syntax = "proto3";
+
+option csharp_namespace = "GrcpAPI";
+
+package gameplay.matchmaking;
+
+// Mirrors REST /matchmaking and /matchmake. Requires "authorization: Bearer <GoTrue access token>"
+// and an initialized player profile (FAILED_PRECONDITION otherwise).
+service Matchmaking {
+  // POST /matchmaking/enqueue. FAILED_PRECONDITION if the player already has a ticket or is still in an active match.
+  rpc Enqueue (EnqueueRequest) returns (EnqueueReply);
+  // GET /matchmaking/{ticketId}. Ticket.pending replaces REST's 202 Accepted.
+  rpc GetTicket (TicketRequest) returns (Ticket);
+  // POST /matchmake/{ticketId}/confirm.
+  rpc ConfirmTicket (TicketRequest) returns (Ticket);
+  // POST /matchmake/{ticketId}/cancel.
+  rpc CancelTicket (TicketRequest) returns (Ticket);
+}
+
+message EnqueueRequest {
+  map<string, string> match_data = 1;
+}
+
+message EnqueueReply {
+  string ticket_id = 1;
+}
+
+message TicketRequest {
+  string ticket_id = 1;
+}
+
+// Timestamps are Unix milliseconds, as in the REST API.
+message Ticket {
+  string id = 1;
+  string player_id = 2;
+  string queue_id = 3;
+  map<string, string> match_data = 4;
+  // enqueued, matched, confirmed or cancel.
+  string status = 5;
+  int64 enqueued_at = 6;
+  optional string match_id = 7;
+  optional int64 matched_at = 8;
+  optional int64 confirmed_at = 9;
+  optional int64 cancelled_at = 10;
+  optional string cancel_reason = 11;
+  // Absent until the ticket is matched.
+  optional MatchInfo match_info = 12;
+  // True while the client should keep polling (REST answers 202 Accepted in this case).
+  bool pending = 13;
+}
+
+enum MatchStatus {
+  MATCH_STATUS_UNSPECIFIED = 0;
+  MATCH_STATUS_WAITING = 1;
+  MATCH_STATUS_READY = 2;
+  MATCH_STATUS_STARTING = 3;
+  MATCH_STATUS_IN_PROGRESS = 4;
+  MATCH_STATUS_COMPLETED = 5;
+  MATCH_STATUS_CANCELLED = 6;
+}
+
+message MatchInfo {
+  string id = 1;
+  string queue_id = 2;
+  int64 created_at = 3;
+  optional int64 confirm_deadline = 4;
+  optional int64 ready_at = 5;
+  optional int64 start_deadline_at = 6;
+  optional int64 started_at = 7;
+  optional int64 complete_deadline_at = 8;
+  optional int64 completed_at = 9;
+  MatchStatus status = 10;
+  optional int64 cancelled_at = 11;
+  optional string cancel_reason = 12;
+  // Connect-by time while Starting.
+  optional int64 join_deadline_at = 13;
+  // Only for a confirmed ticket: game server endpoint and a fresh connection token.
+  optional string game_server_ip = 14;
+  optional string game_server_port = 15;
+  optional string connect_token = 16;
+}

@@ -33,7 +33,8 @@ builder.Services.AddDbContext<AppDbContext>((services, settings) =>
 builder.Services.AddRedisMatchmakingQueue(builder.Configuration);
 builder.Services.AddSingleton<IQueueSelector, DefaultQueueSelector>();
 builder.Services.AddSingleton<IMatchmaking, RandomMatchmaking>();
-builder.Services.AddSingleton<MatchmakingService>();
+// Scoped like in the APIs (it uses AppDbContext); MatchmakingScanner creates a scope per tick.
+builder.Services.AddScoped<MatchmakingService>();
 builder.Services.AddScoped<IServerAllocator, DockerServerAllocator>();
 builder.Services.AddScoped<GameServerManager>();
 builder.Services.AddScoped<MatchStartService>();

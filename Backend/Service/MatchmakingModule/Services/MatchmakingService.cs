@@ -1,13 +1,12 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Service.MatchmakingModule.Models;
 using Service.MatchmakingModule.Types;
 using StackExchange.Redis;
 
 namespace Service.MatchmakingModule.Services;
 
-public sealed class MatchmakingException(int statusCode, string message) : Exception(message)
-{
-    public int StatusCode { get; } = statusCode;
-}
+public sealed class MatchmakingException(int statusCode, string message) : ServiceException(statusCode, message);
 
 public class QueueRules
 {
@@ -59,6 +58,7 @@ public sealed class MatchmakingService(
     IMatchmaking matchmaking,
     MatchmakingServiceOptions options,
     TimeoutOptions timeouts,
+    AppDbContext db,
     ILogger<MatchmakingService> logger)
 {
     public async Task ScanConfirmationDeadlinesAsync(CancellationToken cancellationToken)
@@ -129,6 +129,7 @@ public sealed class MatchmakingService(
                 || field.Value is null || field.Value.Length > 1024))
             throw new MatchmakingException(400, "Invalid matchmaking data.");
 
+        await EnsureNoActiveMatchAsync(playerId, cancellationToken);
         var queue = await queueSelector.SelectQueueAsync(matchData, cancellationToken);
         if (!options.Queues.TryGetValue(queue, out var rules))
             throw new MatchmakingException(400, "Unknown matchmaking queue.");
@@ -141,6 +142,16 @@ public sealed class MatchmakingService(
         return ticketId;
     }
     
+    // A player still Pending/Joined in a match would make any new match fail to persist
+    // (IX_MatchingPlayer_ActivePlayerId), timing it out for everyone in it.
+    private async Task EnsureNoActiveMatchAsync(Guid playerId, CancellationToken cancellationToken)
+    {
+        if (await db.Set<MatchingPlayer>().AnyAsync(member => member.PlayerId == playerId &&
+                (member.Status == MatchingPlayerStatus.Pending || member.Status == MatchingPlayerStatus.Joined),
+                cancellationToken))
+            throw new MatchmakingException(409, "The player is still in an active match. Rejoin or leave it first.");
+    }
+
     public async Task ConfirmTicketAsync(Guid playerId, Guid ticketId, CancellationToken cancellationToken)
     {
         var ticket = await GetOwnedTicketAsync(playerId, ticketId, cancellationToken);

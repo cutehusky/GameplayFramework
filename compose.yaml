@@ -144,12 +144,28 @@ services:
     environment:
       ASPNETCORE_HTTP_PORTS: 8080
       Kestrel__EndpointDefaults__Protocols: Http2
+      # Same backing services and auth as restful-api (the gRPC API mirrors its endpoints).
+      ConnectionStrings__Postgres: "Host=db;Database=gameplay;Username=postgres;Password=123456"
+      ConnectionStrings__Redis: redis:6379
+      Auth__Issuer: http://localhost:9999
+      Auth__JwksUrl: http://auth:9999/.well-known/jwks.json
+      Auth__AllowHttpMetadata: "true"
       ConnectionTokens__Issuer: gameplay-backend
       ConnectionTokens__Audience: unity-dedicated-server
       Timeouts__ConnectionTokenLifetimeSeconds: 60
       Jwk__PrivateKey: "${Jwk__PrivateKey:-}"
     ports:
       - "127.0.0.1:7779:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      auth:
+        condition: service_started
+      # restful-api creates the database schema (Database__Initialize).
+      restful-api:
+        condition: service_started
     restart: unless-stopped
 
   mailpit:

@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+option csharp_namespace = "GrcpAPI";
+
+package gameplay.players;
+
+// Mirrors REST /players. Requires "authorization: Bearer <GoTrue access token>".
+service Players {
+  // POST /players/initial: creates the gameplay profile on first call; idempotent afterwards.
+  rpc InitializePlayer (InitializePlayerRequest) returns (PlayerReply);
+  // GET /players/me: NOT_FOUND until InitializePlayer has been called.
+  rpc GetMe (GetMeRequest) returns (PlayerReply);
+}
+
+message InitializePlayerRequest {}
+
+message GetMeRequest {}
+
+message PlayerReply {
+  // Player.Id: the gameplay ID used by tickets, rosters and connection tokens (not the auth subject).
+  string id = 1;
+  string name = 2;
+}

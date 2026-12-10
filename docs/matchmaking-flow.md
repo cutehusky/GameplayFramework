@@ -328,3 +328,31 @@ Every removal records `GameServers.StopReason` (the first reason wins): `match c
 | `POST /matches/{matchId}/complete` | Server key | Store results and end the match. |
 | `POST /matches/{matchId}/cancel` | Server key | Force-cancel with a reason. |
 | `GET /.well-known/jwks.json` | None | Public keys for connection tokens. |
+
+### gRPC API
+
+`Backend/GrcpAPI` (port 7779 in compose, HTTP/2 only) exposes the same operations over gRPC. It uses the same services, checks and configuration as the REST API: both compile `Backend/Shared/GameplayHostSetup.cs`, which registers the options, database, Redis, matchmaking services and GoTrue JWT authentication. Contracts are in `GrcpAPI/Protos`.
+
+| gRPC method | REST equivalent | Auth |
+| --- | --- | --- |
+| `gameplay.players.Players/InitializePlayer` | `POST /players/initial` | Player JWT |
+| `gameplay.players.Players/GetMe` | `GET /players/me` | Player JWT |
+| `gameplay.matchmaking.Matchmaking/Enqueue` | `POST /matchmaking/enqueue` | Player JWT |
+| `gameplay.matchmaking.Matchmaking/GetTicket` | `GET /matchmaking/{ticketId}` | Player JWT, owner |
+| `gameplay.matchmaking.Matchmaking/ConfirmTicket` | `POST /matchmake/{ticketId}/confirm` | Player JWT, owner |
+| `gameplay.matchmaking.Matchmaking/CancelTicket` | `POST /matchmake/{ticketId}/cancel` | Player JWT, owner |
+| `gameplay.gameservers.GameServerMatches/Finalize` | `POST /matches/{matchId}/finalize` | Server key |
+| `gameplay.gameservers.GameServerMatches/JoinPlayer` | `POST /matches/{matchId}/players/{playerId}/join` | Server key |
+| `gameplay.gameservers.GameServerMatches/LeavePlayer` | `POST /matches/{matchId}/players/{playerId}/leave` | Server key |
+| `gameplay.gameservers.GameServerMatches/Complete` | `POST /matches/{matchId}/complete` | Server key |
+| `gameplay.gameservers.GameServerMatches/Cancel` | `POST /matches/{matchId}/cancel` | Server key |
+| `gameplay.gameservers.GameServerMatches/Heartbeat` | `POST /matches/{matchId}/heartbeat` | Server key; `server_id` field instead of `X-Game-Server-Id` |
+| `jwks.Jwks/GetPublicKeys` | `GET /.well-known/jwks.json` | None |
+
+Differences from REST:
+- Both kinds of credential go in `authorization: Bearer <token>` metadata: the GoTrue access token for players, `MATCH_SERVER_KEY` for game servers.
+- IDs travel as strings in the message; an invalid GUID is `INVALID_ARGUMENT`.
+- Errors map as 400 → `INVALID_ARGUMENT`, 401 → `UNAUTHENTICATED`, 403 → `PERMISSION_DENIED`, 404 → `NOT_FOUND`, 409 → `FAILED_PRECONDITION`, 429 → `RESOURCE_EXHAUSTED`, 503 → `UNAVAILABLE`.
+- `Ticket.pending` replaces the `202 Accepted` status of `GET /matchmaking/{ticketId}`.
+- Timestamps are Unix milliseconds, as in REST. `Complete.results` is a `google.protobuf.Value` and must be set (it may be a null value).
+- Game servers still receive `GAMEPLAY_BACKEND_URL` for the REST API; the Unity client and server use REST.
