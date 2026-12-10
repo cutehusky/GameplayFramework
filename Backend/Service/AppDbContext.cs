@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using Service.ChatModule.Models;
 using Service.GameServerModule.Models;
 using Service.PlayerModule.Models;
@@ -13,10 +13,16 @@ public class AppDbContext(
 {
     public DbSet<Player> Players => Set<Player>();
     public DbSet<Group> Groups => Set<Group>();
+    public DbSet<GroupMember> GroupMembers => Set<GroupMember>();
+    public DbSet<GroupInvitation> GroupInvitations => Set<GroupInvitation>();
+    public DbSet<GroupJoinRequest> GroupJoinRequests => Set<GroupJoinRequest>();
     public DbSet<ChatRoom> ChatRooms => Set<ChatRoom>();
     public DbSet<Message> Messages => Set<Message>();
     public DbSet<GameServer> GameServers => Set<GameServer>();
     public DbSet<Match> Matches => Set<Match>();
+    public DbSet<Friend> Friends => Set<Friend>();
+    public DbSet<FriendRequest> FriendRequests => Set<FriendRequest>();
+    public DbSet<BlacklistEntry> BlacklistEntries => Set<BlacklistEntry>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -24,6 +30,14 @@ public class AppDbContext(
             typeof(AppDbContext).Assembly
         );
         
+        builder.Entity<BlacklistEntry>()
+            .HasOne(b => b.Player)
+            .WithMany()
+            .HasForeignKey(b => b.PlayerId);
+        builder.Entity<BlacklistEntry>()
+            .HasOne(b => b.BlockedPlayer)
+            .WithMany()
+            .HasForeignKey(b => b.BlockedPlayerId);
         builder.Entity<Friend>()
             .HasOne(f => f.Player)
             .WithMany()
@@ -32,17 +46,81 @@ public class AppDbContext(
             .HasOne(f => f.FriendPlayer)
             .WithMany()
             .HasForeignKey(f => f.FriendId);
-        
+        builder.Entity<Friend>()
+            .HasOne(fr => fr.FromRequest)
+            .WithMany()
+            .HasForeignKey(fr => fr.FromRequestId);
+        builder.Entity<FriendRequest>()
+            .HasOne(fr => fr.Requester)
+            .WithMany()
+            .HasForeignKey(fr => fr.RequesterId);
+        builder.Entity<FriendRequest>()
+            .HasOne(fr => fr.Receiver)
+            .WithMany()
+            .HasForeignKey(fr => fr.ReceiverId);
+        builder.Entity<FriendRequest>()
+            .HasIndex(fr => new { fr.RequesterId, fr.ReceiverId })
+            .IsUnique().HasFilter("\"AcceptedAt\" IS NULL AND \"RejectedAt\" IS NULL AND \"CancelledAt\" IS NULL");
+        builder.Entity<BlacklistEntry>()
+            .HasKey(b => new { b.PlayerId, b.BlockedPlayerId });
+
         builder.Entity<Player>()
             .HasAlternateKey(p => p.AuthId);
-        
+        builder.Entity<Player>()
+            .HasIndex(p => p.Status);
+
         builder.Entity<Friend>()
             .HasKey(f => new { f.PlayerId, f.FriendId });
         
-        builder.Entity<Group>()
-            .HasMany(g => g.Members)
-            .WithOne(u => u.Group)
+        builder.Entity<GroupMember>()
+            .HasKey(m => new { m.GroupId, m.PlayerId });
+        // "Groups I'm in" lookups.
+        builder.Entity<GroupMember>()
+            .HasIndex(m => m.PlayerId);
+        builder.Entity<GroupMember>()
+            .HasOne(g => g.Group)
+            .WithMany(u => u.Members)
             .HasForeignKey(u => u.GroupId);
+        builder.Entity<GroupMember>()
+            .HasOne(g => g.Player)
+            .WithMany(u => u.GroupMemberships)
+            .HasForeignKey(u => u.PlayerId);
+        
+        builder.Entity<GroupInvitation>()
+            .HasOne(g => g.Group)
+            .WithMany()
+            .HasForeignKey(u => u.GroupId);
+        builder.Entity<GroupInvitation>()
+            .HasOne(g => g.Inviter)
+            .WithMany()
+            .HasForeignKey(u => u.InviterId);
+        builder.Entity<GroupInvitation>()
+            .HasOne(g => g.Invitee)
+            .WithMany()
+            .HasForeignKey(u => u.InviteeId);
+        builder.Entity<GroupInvitation>()
+            .HasIndex(g => new { g.GroupId, g.InviteeId })
+            .IsUnique().HasFilter("\"AcceptedAt\" IS NULL AND \"RejectedAt\" IS NULL AND \"CancelledAt\" IS NULL");
+        
+        builder.Entity<GroupJoinRequest>()
+            .HasOne(g => g.Group)
+            .WithMany()
+            .HasForeignKey(u => u.GroupId);
+        builder.Entity<GroupJoinRequest>()
+            .HasOne(g => g.Requester)
+            .WithMany()
+            .HasForeignKey(u => u.RequesterId);
+        builder.Entity<GroupJoinRequest>()
+            .HasIndex(g => new { g.GroupId, g.RequesterId })
+            .IsUnique().HasFilter("\"AcceptedAt\" IS NULL AND \"RejectedAt\" IS NULL AND \"CancelledAt\" IS NULL");
+
+        builder.Entity<Group>()
+            .HasOne(g => g.Owner)
+            .WithMany()
+            .HasForeignKey(g => g.OwnerId);
+        builder.Entity<GroupMember>()
+            .HasIndex(g => new { g.GroupId, g.Role })
+            .IsUnique().HasFilter("\"Role\" = 'Owner'");
         
         builder.Entity<ChatRoom>()
             .HasMany(c => c.Participants)

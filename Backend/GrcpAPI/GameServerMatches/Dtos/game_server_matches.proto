@@ -1,0 +1,63 @@
+syntax = "proto3";
+
+option csharp_namespace = "GrcpAPI.GameServerMatches.Dtos";
+
+package gameplay.gameservers;
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/struct.proto";
+
+// Mirrors REST /matches/{matchId}/... callbacks from the Unity dedicated server.
+// Requires "authorization: Bearer <MATCH_SERVER_KEY>" metadata (UNAUTHENTICATED otherwise).
+service GameServerMatches {
+  // POST /matches/{id}/finalize.
+  rpc Finalize (FinalizeRequest) returns (FinalizeReply);
+  // POST /matches/{id}/players/{playerId}/join.
+  rpc JoinPlayer (JoinPlayerRequest) returns (google.protobuf.Empty);
+  // POST /matches/{id}/players/{playerId}/leave.
+  rpc LeavePlayer (LeavePlayerRequest) returns (google.protobuf.Empty);
+  // POST /matches/{id}/complete.
+  rpc Complete (CompleteRequest) returns (google.protobuf.Empty);
+  // POST /matches/{id}/cancel: force-cancel on a crash path or unrecoverable error.
+  rpc Cancel (CancelRequest) returns (google.protobuf.Empty);
+  // POST /matches/{id}/heartbeat (Redis only).
+  rpc Heartbeat (HeartbeatRequest) returns (google.protobuf.Empty);
+}
+
+message FinalizeRequest {
+  string match_id = 1;
+  repeated string joined_player_ids = 2;
+}
+
+message FinalizeReply {
+  // "inprogress" or "cancelled", as in the REST API.
+  string status = 1;
+}
+
+message JoinPlayerRequest {
+  string match_id = 1;
+  string player_id = 2;
+}
+
+message LeavePlayerRequest {
+  string match_id = 1;
+  string player_id = 2;
+  string reason = 3;
+}
+
+message CompleteRequest {
+  string match_id = 1;
+  // Required; may be a null value. Stored as the match results JSON.
+  google.protobuf.Value results = 2;
+}
+
+message CancelRequest {
+  string match_id = 1;
+  string reason = 2;
+}
+
+message HeartbeatRequest {
+  string match_id = 1;
+  // SERVER_ID (REST sends it as X-Game-Server-Id).
+  string server_id = 2;
+}

@@ -42,6 +42,8 @@ services:
       GOTRUE_DB_DATABASE_URL: postgresql://postgres:123456@db:5432/postgres
       GOTRUE_SITE_URL: http://localhost:3000
       GOTRUE_JWT_AUD: gotrue
+      # Sets the "iss" claim; must match Auth__Issuer of the APIs, which reject tokens without it.
+      GOTRUE_JWT_ISSUER: http://localhost:9999
       API_EXTERNAL_URL: http://localhost:9999
       GOTRUE_EXTERNAL_EMAIL_ENABLED: "${GOTRUE_EXTERNAL_EMAIL_ENABLED:-true}"
       GOTRUE_DISABLE_SIGNUP: "${GOTRUE_DISABLE_SIGNUP:-false}"

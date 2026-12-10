@@ -9,8 +9,15 @@ public class Player
     public Guid Id { get; set; }
     public required string AuthId { get; set; }
     public required string Name { get; set; }
-    public Guid? GroupId { get; set; }
-    public Group? Group { get; set; }
     
+    public List<GroupMember> GroupMemberships { get; set; } = new();
+    
+    public required PlayerStatus Status { get; set; } = PlayerStatus.Active;
     public List<ChatRoom> ChatRooms { get; set; } = new();
+}
+
+public enum PlayerStatus
+{
+    Active,
+    Banned,
 }

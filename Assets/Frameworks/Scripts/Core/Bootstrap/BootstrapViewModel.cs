@@ -2,6 +2,7 @@
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.Auth.Services;
+using Frameworks.Scripts.Core.Home;
 using Frameworks.Scripts.Core.UI;
 using Frameworks.Scripts.UI;
 using Frameworks.Scripts.Utils;
@@ -21,8 +22,6 @@ namespace Frameworks.Scripts.Core.Bootstrap
         private readonly ReactiveProperty<(string Confirm, string Cancel)> _dialogActions = new(("Retry", "Cancel"));
         private UniTaskCompletionSource<bool> _downloadDecision;
         private int _nextStep;
-        // Signed in from --login-email/--login-password: the Login page is not shown.
-        private bool _signedInFromCommandLine;
 
         public ReadOnlyReactiveProperty<float> LoadingProgress => _loadingProgress;
         public ReadOnlyReactiveProperty<string> LoadingMessage => _loadingMessage;
@@ -44,7 +43,7 @@ namespace Frameworks.Scripts.Core.Bootstrap
                 ("Loading HybridCLR hot update assemblies", () => service.LoadHotUpdateAssembliesAsync()),
                 ("Downloading resource bundles", PrepareResourceBundlesAsync),
                 ("Signing in", SignInAsync),
-                ("Opening Login page", OpenLoginPageAsync)
+                ("Opening start page", OpenStartPageAsync)
             };
 
             var dialogVisible = DialogViewModel.IsVisible.AddTo(Disposables);
@@ -228,7 +227,6 @@ namespace Frameworks.Scripts.Core.Bootstrap
                 var reason = timeout.IsCancellationRequested ? "timed out" : exception.Message;
                 await TerminateAsync($"Command-line login as {email.Trim()} failed: {reason}");
             }
-            _signedInFromCommandLine = true;
             Debug.Log($"Signed in from the command line as {email.Trim()}.");
         }
 
@@ -256,11 +254,14 @@ namespace Frameworks.Scripts.Core.Bootstrap
             await UniTask.Never(CancellationToken.None);
         }
 
-        private async UniTask OpenLoginPageAsync()
+        // Home when the sign-in step succeeded (saved session or command line), otherwise the Login page,
+        // which opens Home itself after sign-in.
+        private static async UniTask OpenStartPageAsync()
         {
-            if (_signedInFromCommandLine)
-                return;
-            await UIManager.Instance.ShowPage("LoginPage", true);
+            if (AuthService.Instance.ApiClient != null)
+                UIManager.Instance.ShowPage<HomePage>(replaceCurrent: true);
+            else
+                await UIManager.Instance.ShowPage("LoginPage", true);
         }
     }
 }

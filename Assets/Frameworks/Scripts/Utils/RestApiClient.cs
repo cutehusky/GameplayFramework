@@ -116,6 +116,21 @@ namespace Frameworks.Scripts.Utils
                 jsonPayload, null, cancellationToken);
         }
         
+        // Raw-JSON variants, for bodies JsonUtility can't express (null fields, anonymous objects).
+        public UniTask<TResponse> PutJsonAsync<TResponse>(string url, string jsonPayload,
+            CancellationToken cancellationToken = default)
+        {
+            return SendJsonAsync<TResponse>(BuildRequestUrl(url, null, null), UnityWebRequest.kHttpVerbPUT,
+                jsonPayload, null, cancellationToken);
+        }
+
+        public UniTask<TResponse> PatchJsonAsync<TResponse>(string url, string jsonPayload,
+            CancellationToken cancellationToken = default)
+        {
+            return SendJsonAsync<TResponse>(BuildRequestUrl(url, null, null), "PATCH", jsonPayload, null,
+                cancellationToken);
+        }
+
         public  async UniTask<TResponse> QueryAsync<TRequest, TResponse>(
             string url, 
             TRequest payload,

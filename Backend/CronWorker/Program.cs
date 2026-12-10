@@ -5,6 +5,7 @@ using Npgsql;
 using Service;
 using Service.GameServerModule.Services;
 using Service.MatchmakingModule.Services;
+using StackExchange.Redis;
 
 var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
 {
@@ -30,7 +31,16 @@ builder.Services.AddSingleton<NpgsqlDataSource>(_ =>
 });
 builder.Services.AddDbContext<AppDbContext>((services, settings) =>
     settings.UseNpgsql(services.GetRequiredService<NpgsqlDataSource>()));
-builder.Services.AddRedisMatchmakingQueue(builder.Configuration);
+builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
+{
+    var redis = ConfigurationOptions.Parse(builder.Configuration.GetConnectionString("Redis")
+        ?? throw new InvalidOperationException("ConnectionStrings:Redis is required."));
+    redis.AbortOnConnectFail = false;
+    return ConnectionMultiplexer.Connect(redis);
+});
+builder.Services.AddSingleton(sp => sp.GetRequiredService<IConnectionMultiplexer>().GetDatabase());
+builder.Services.AddSingleton<IMatchmakingStore, RedisMatchmakingStore>();
+builder.Services.AddSingleton<GameServerHeartbeatStore>();
 builder.Services.AddSingleton<IQueueSelector, DefaultQueueSelector>();
 builder.Services.AddSingleton<IMatchmaking, RandomMatchmaking>();
 // Scoped like in the APIs (it uses AppDbContext); MatchmakingScanner creates a scope per tick.

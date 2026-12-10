@@ -1,4 +1,8 @@
+using System.Linq.Expressions;
 using System.Text.Json;
+using LinqToDB;
+using LinqToDB.DataProvider.PostgreSQL;
+using LinqToDB.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Service.PlayerModule.Models;
@@ -22,10 +26,19 @@ public sealed class PlayerRepository(
         var playerId = Guid.CreateVersion7();
         var initialName = string.IsNullOrWhiteSpace(name) ? $"Player-{playerId:N}" : name;
 
-        await db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO "Players" ("Id", "Name", "AuthId") VALUES ({playerId}, {initialName}, {authId})
-            ON CONFLICT ("AuthId") DO NOTHING
-            """, cancellationToken);
+        // A null update setter makes this INSERT ... ON CONFLICT ("AuthId") DO NOTHING,
+        // so a concurrent first sign-in for the same account keeps the row that won.
+        await db.Players.ToLinqToDBTable().InsertOrUpdateAsync(
+            () => new Player
+            {
+                Id = playerId,
+                Name = initialName,
+                AuthId = authId,
+                Status = PlayerStatus.Active
+            },
+            null,
+            AuthIdKey(authId),
+            cancellationToken);
         return await FindByAuthIdAsync(authId, cancellationToken)
             ?? throw new InvalidOperationException("The player profile could not be initialized.");
     }
@@ -50,7 +63,7 @@ public sealed class PlayerRepository(
                     Id = profile.Id,
                     Name = profile.Name,
                     AuthId = profile.AuthId,
-                    GroupId = profile.GroupId
+                    Status = profile.Status
                 };
             }
         }
@@ -67,7 +80,7 @@ public sealed class PlayerRepository(
                 Id = player.Id, 
                 AuthId = player.AuthId,
                 Name = player.Name,
-                GroupId = player.GroupId
+                Status = player.Status
             })
             .SingleOrDefaultAsync(cancellationToken);
 
@@ -77,7 +90,7 @@ public sealed class PlayerRepository(
 
         var payload = JsonSerializer.Serialize(new CachedProfile
         {
-            Id = player.Id, Name = player.Name, AuthId = player.AuthId, GroupId = player.GroupId
+            Id = player.Id, Name = player.Name, AuthId = player.AuthId,  Status = player.Status
         });
         try
         {
@@ -115,7 +128,7 @@ public sealed class PlayerRepository(
                     Id = profile.Id, 
                     AuthId = profile.AuthId,
                     Name = profile.Name,
-                    GroupId = profile.GroupId
+                    Status = profile.Status
                 };
             }
         }
@@ -127,14 +140,14 @@ public sealed class PlayerRepository(
         cancellationToken.ThrowIfCancellationRequested();
         var player = await db.Players.AsNoTracking()
             .Where(player => player.Id == playerId)
-            .Select(player => new Player { Id = player.Id, Name = player.Name, GroupId = player.GroupId, AuthId = player.AuthId })
+            .Select(player => new Player { Id = player.Id, Name = player.Name, AuthId = player.AuthId, Status = player.Status })
             .SingleOrDefaultAsync(cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
         if (player is null)
             return null;
 
-        var payload = JsonSerializer.Serialize(new CachedProfile { Id = player.Id, Name = player.Name, GroupId = player.GroupId, AuthId = player.AuthId });
+        var payload = JsonSerializer.Serialize(new CachedProfile { Id = player.Id, Name = player.Name,  AuthId = player.AuthId, Status = player.Status });
         try
         {
             await redis.GetDatabase().StringSetAsync(key, payload, ProfileTtl).WaitAsync(cancellationToken);
@@ -151,28 +164,63 @@ public sealed class PlayerRepository(
         return player;
     }
 
-    public async Task InvalidateAsync(Guid playerId, CancellationToken cancellationToken = default)
+    // Deletes both cache keys directly, so it works even when the cached entry is missing,
+    // expired on one key only, or written in an older format. Redis errors are logged, not thrown:
+    // callers run this after the database change has committed.
+    public async Task InvalidateCacheAsync(Guid playerId, string authId, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        var existing = await redis.GetDatabase().StringGetAsync($"player:{playerId:D}:profile").WaitAsync(cancellationToken);
-        if (!existing.IsNull)
+        try
         {
-            var profile = JsonSerializer.Deserialize<CachedProfile>((string)existing!);
-            if (profile is not null)
-            {
-                var authKey = $"player:auth:{profile.AuthId}:profile";
-                await redis.GetDatabase().KeyDeleteAsync(authKey).WaitAsync(cancellationToken);
-            }
+            await redis.GetDatabase().KeyDeleteAsync(
+            [
+                $"player:{playerId:D}:profile",
+                $"player:auth:{authId}:profile"
+            ]).WaitAsync(cancellationToken);
         }
-        await redis.GetDatabase().KeyDeleteAsync($"player:{playerId:D}:profile").WaitAsync(cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
+        catch (RedisException exception)
+        {
+            logger.LogWarning(exception, "Could not invalidate cached profile for player {PlayerId}.", playerId);
+        }
     }
+
+    public Task<Player?> FindActiveByIdWithReadLockAsync(Guid playerId, CancellationToken cancellationToken = default)
+    {
+        // linq2db's SingleOrDefaultAsync: EF's would throw on a linq2db query (no IAsyncQueryProvider).
+        return LinqToDB.Async.AsyncExtensions.SingleOrDefaultAsync(db.Players
+            .ToLinqToDB()
+            .Where(player => player.Id == playerId && player.Status == PlayerStatus.Active)
+            .Select(player => new Player
+            {
+                Id = player.Id, 
+                Name = player.Name,  
+                AuthId = player.AuthId,
+                Status = player.Status
+            })
+            .SubQueryHint(PostgreSQLHints.ForShare), cancellationToken);
+    }
+
+    // Key selector "() => new Player { AuthId = authId }" for InsertOrUpdateAsync. Built by hand because
+    // C# rejects an object initializer that leaves Player's other required members unset.
+    // The value is read from a closure object so linq2db sends it as a query parameter.
+    private static Expression<Func<Player>> AuthIdKey(string authId)
+    {
+        var holder = new AuthIdHolder(authId);
+        return Expression.Lambda<Func<Player>>(
+            Expression.MemberInit(
+                Expression.New(typeof(Player)),
+                Expression.Bind(
+                    typeof(Player).GetProperty(nameof(Player.AuthId))!,
+                    Expression.Property(Expression.Constant(holder), nameof(AuthIdHolder.AuthId)))));
+    }
+
+    private sealed record AuthIdHolder(string AuthId);
 
     private sealed class CachedProfile
     {
         public required Guid Id { get; init; }
         public required string Name { get; init; }
         public required string AuthId { get; init; }
-        public Guid ? GroupId { get; init; }
+        // Required so entries cached before this field existed fail to deserialize and fall back to the database.
+        public required PlayerStatus Status { get; init; }
     }
 }

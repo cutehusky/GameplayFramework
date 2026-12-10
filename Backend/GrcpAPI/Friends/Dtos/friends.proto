@@ -1,0 +1,126 @@
+syntax = "proto3";
+
+option csharp_namespace = "GrcpAPI.Friends.Dtos";
+
+package gameplay.friends;
+
+import "google/protobuf/empty.proto";
+
+// Mirrors REST /friends, /blocks and /players/{id}/friends. Requires "authorization: Bearer <GoTrue access token>"
+// and an active player profile (NOT_FOUND before InitializePlayer, PERMISSION_DENIED when banned).
+service Friends {
+  // POST /friends/requests. PERMISSION_DENIED if either player blocked the other;
+  // FAILED_PRECONDITION if already friends or a request is pending in either direction.
+  rpc SendFriendRequest (SendFriendRequestRequest) returns (SendFriendRequestReply);
+  // GET /friends/requests?direction=&status=.
+  rpc ListFriendRequests (ListFriendRequestsRequest) returns (ListFriendRequestsReply);
+  // POST /friends/requests/{id}/accept (receiver only).
+  rpc AcceptFriendRequest (FriendRequestIdRequest) returns (google.protobuf.Empty);
+  // POST /friends/requests/{id}/reject (receiver only).
+  rpc RejectFriendRequest (FriendRequestIdRequest) returns (google.protobuf.Empty);
+  // POST /friends/requests/{id}/cancel (requester only).
+  rpc CancelFriendRequest (FriendRequestIdRequest) returns (google.protobuf.Empty);
+
+  // GET /friends, or GET /players/{player_id}/friends when player_id is set.
+  rpc ListFriends (ListFriendsRequest) returns (ListFriendsReply);
+  // DELETE /friends/{friend_id}.
+  rpc RemoveFriend (RemoveFriendRequest) returns (google.protobuf.Empty);
+  // PUT /friends/{friend_id}/note. The caller's private note; the friend never sees it.
+  rpc SetFriendNote (SetFriendNoteRequest) returns (google.protobuf.Empty);
+
+  // GET /blocks.
+  rpc ListBlockedPlayers (ListBlockedPlayersRequest) returns (ListBlockedPlayersReply);
+  // POST /blocks. Also removes the friendship and pending requests between the two players.
+  rpc BlockPlayer (BlockPlayerRequest) returns (google.protobuf.Empty);
+  // DELETE /blocks/{player_id}.
+  rpc UnblockPlayer (UnblockPlayerRequest) returns (google.protobuf.Empty);
+}
+
+message SendFriendRequestRequest {
+  string receiver_id = 1;
+  // Optional, at most 200 characters; shown to the receiver.
+  optional string message = 2;
+}
+
+message SendFriendRequestReply {
+  string request_id = 1;
+}
+
+message ListFriendRequestsRequest {
+  // received (default) or sent.
+  string direction = 1;
+  // pending (default), accepted, rejected, cancelled or all.
+  string status = 2;
+}
+
+message ListFriendRequestsReply {
+  repeated FriendRequestInfo requests = 1;
+}
+
+message FriendRequestIdRequest {
+  string request_id = 1;
+}
+
+// Timestamps are Unix milliseconds, as in the REST API.
+message FriendRequestInfo {
+  string id = 1;
+  string requester_id = 2;
+  string receiver_id = 3;
+  // pending, accepted, rejected or cancelled.
+  string status = 4;
+  int64 created_at = 5;
+  optional int64 accepted_at = 6;
+  optional int64 rejected_at = 7;
+  optional int64 cancelled_at = 8;
+  optional string requester_name = 9;
+  optional string receiver_name = 10;
+  optional string message = 11;
+}
+
+message ListFriendsRequest {
+  // Empty for the caller's own friends; otherwise another player's ID.
+  string player_id = 1;
+}
+
+message ListFriendsReply {
+  repeated FriendInfo friends = 1;
+}
+
+message FriendInfo {
+  // The other player in the friendship.
+  string player_id = 1;
+  int64 since = 2;
+  string name = 3;
+  // The caller's own private note about this friend. Only set in the caller's own list.
+  optional string note = 4;
+}
+
+message RemoveFriendRequest {
+  string friend_id = 1;
+}
+
+message SetFriendNoteRequest {
+  string friend_id = 1;
+  // At most 200 characters; empty clears the note.
+  string note = 2;
+}
+
+message ListBlockedPlayersRequest {}
+
+message ListBlockedPlayersReply {
+  repeated BlockedPlayerInfo players = 1;
+}
+
+message BlockedPlayerInfo {
+  string player_id = 1;
+  int64 blocked_at = 2;
+  string name = 3;
+}
+
+message BlockPlayerRequest {
+  string player_id = 1;
+}
+
+message UnblockPlayerRequest {
+  string player_id = 1;
+}

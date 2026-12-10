@@ -1,0 +1,199 @@
+syntax = "proto3";
+
+option csharp_namespace = "GrcpAPI.Groups.Dtos";
+
+package gameplay.groups;
+
+import "google/protobuf/empty.proto";
+
+// Mirrors REST /groups. Requires "authorization: Bearer <GoTrue access token>" and an active player profile.
+// Roles: Owner (one per group), Admin, Member. Owner and admins manage invitations, join requests and members;
+// only the owner changes roles, transfers ownership or deletes the group. The owner can't leave or be removed;
+// they transfer ownership to a current member first. Limits (members per group, groups per player) come from
+// the server's IGroupPolicy (config section "Groups"; GroupInfo.max_members shows the member limit).
+service Groups {
+  // POST /groups. The caller becomes the owner.
+  rpc CreateGroup (CreateGroupRequest) returns (CreateGroupReply);
+  // GET /groups?q=. First 20 groups by name.
+  rpc SearchGroups (SearchGroupsRequest) returns (GroupList);
+  // GET /groups/mine. Includes my_role.
+  rpc ListMyGroups (ListMyGroupsRequest) returns (GroupList);
+  // GET /groups/{group_id}.
+  rpc GetGroup (GroupIdRequest) returns (GroupInfo);
+  // PATCH /groups/{group_id}. Owner or admin; unset fields are kept.
+  rpc UpdateGroup (UpdateGroupRequest) returns (google.protobuf.Empty);
+  // DELETE /groups/{group_id}. Owner only.
+  rpc DeleteGroup (GroupIdRequest) returns (google.protobuf.Empty);
+
+  // GET /groups/{group_id}/members. Owner first, then admins, then members.
+  rpc ListMembers (GroupIdRequest) returns (MemberList);
+  // POST /groups/{group_id}/leave. The owner must transfer ownership first (FAILED_PRECONDITION).
+  rpc LeaveGroup (GroupIdRequest) returns (google.protobuf.Empty);
+  // DELETE /groups/{group_id}/members/{player_id}. Owner removes anyone; admins remove members only.
+  rpc RemoveMember (MemberRequest) returns (google.protobuf.Empty);
+  // PUT /groups/{group_id}/members/{player_id}/role. Owner only; role is Admin or Member.
+  rpc SetMemberRole (SetMemberRoleRequest) returns (google.protobuf.Empty);
+  // POST /groups/{group_id}/transfer. Owner only; the old owner becomes an admin.
+  rpc TransferOwnership (MemberRequest) returns (google.protobuf.Empty);
+
+  // POST /groups/{group_id}/invitations. Owner or admin; only the owner can invite as Admin.
+  rpc Invite (InviteRequest) returns (InviteReply);
+  // GET /groups/{group_id}/invitations. Pending; owner or admin.
+  rpc ListGroupInvitations (GroupIdRequest) returns (InvitationList);
+  // GET /groups/invitations. Pending invitations the caller received.
+  rpc ListMyInvitations (ListMyInvitationsRequest) returns (InvitationList);
+  // POST /groups/invitations/{id}/accept|reject (invitee) and /cancel (inviter, owner or admin).
+  rpc AcceptInvitation (InvitationIdRequest) returns (google.protobuf.Empty);
+  rpc RejectInvitation (InvitationIdRequest) returns (google.protobuf.Empty);
+  rpc CancelInvitation (InvitationIdRequest) returns (google.protobuf.Empty);
+
+  // POST /groups/{group_id}/join-requests.
+  rpc RequestToJoin (JoinRequestRequest) returns (RequestToJoinReply);
+  // GET /groups/{group_id}/join-requests. Pending; owner or admin.
+  rpc ListGroupJoinRequests (GroupIdRequest) returns (JoinRequestList);
+  // GET /groups/join-requests. Pending requests the caller sent.
+  rpc ListMyJoinRequests (ListMyJoinRequestsRequest) returns (JoinRequestList);
+  // POST /groups/join-requests/{id}/accept|reject (owner or admin) and /cancel (requester).
+  rpc AcceptJoinRequest (JoinRequestIdRequest) returns (google.protobuf.Empty);
+  rpc RejectJoinRequest (JoinRequestIdRequest) returns (google.protobuf.Empty);
+  rpc CancelJoinRequest (JoinRequestIdRequest) returns (google.protobuf.Empty);
+}
+
+message CreateGroupRequest {
+  // 3-32 characters.
+  string name = 1;
+  // At most 500 characters.
+  string description = 2;
+}
+
+message CreateGroupReply {
+  string group_id = 1;
+}
+
+message SearchGroupsRequest {
+  string query = 1;
+}
+
+message ListMyGroupsRequest {}
+
+message GroupIdRequest {
+  string group_id = 1;
+}
+
+message UpdateGroupRequest {
+  string group_id = 1;
+  optional string name = 2;
+  optional string description = 3;
+}
+
+// Timestamps are Unix milliseconds, as in the REST API.
+message GroupInfo {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string owner_id = 4;
+  string owner_name = 5;
+  int32 member_count = 6;
+  int32 max_members = 7;
+  int64 created_at = 8;
+  // The caller's role; only set by ListMyGroups.
+  optional string my_role = 9;
+}
+
+message GroupList {
+  repeated GroupInfo groups = 1;
+}
+
+message MemberInfo {
+  string player_id = 1;
+  string name = 2;
+  // Owner, Admin or Member.
+  string role = 3;
+  int64 joined_at = 4;
+}
+
+message MemberList {
+  repeated MemberInfo members = 1;
+}
+
+message MemberRequest {
+  string group_id = 1;
+  string player_id = 2;
+}
+
+message SetMemberRoleRequest {
+  string group_id = 1;
+  string player_id = 2;
+  // Admin or Member.
+  string role = 3;
+}
+
+message InviteRequest {
+  string group_id = 1;
+  string invitee_id = 2;
+  // Admin or Member (default Member).
+  optional string role = 3;
+  // At most 200 characters.
+  optional string message = 4;
+}
+
+message InviteReply {
+  string invitation_id = 1;
+}
+
+message InvitationInfo {
+  string id = 1;
+  string group_id = 2;
+  string group_name = 3;
+  string inviter_id = 4;
+  string inviter_name = 5;
+  string invitee_id = 6;
+  string invitee_name = 7;
+  string role = 8;
+  string message = 9;
+  // pending, accepted, rejected or cancelled.
+  string status = 10;
+  int64 created_at = 11;
+}
+
+message InvitationList {
+  repeated InvitationInfo invitations = 1;
+}
+
+message ListMyInvitationsRequest {}
+
+message InvitationIdRequest {
+  string invitation_id = 1;
+}
+
+message JoinRequestRequest {
+  string group_id = 1;
+  // At most 200 characters.
+  optional string message = 2;
+}
+
+message RequestToJoinReply {
+  string request_id = 1;
+}
+
+message JoinRequestInfo {
+  string id = 1;
+  string group_id = 2;
+  string group_name = 3;
+  string requester_id = 4;
+  string requester_name = 5;
+  string message = 6;
+  // pending, accepted, rejected or cancelled.
+  string status = 7;
+  int64 created_at = 8;
+}
+
+message JoinRequestList {
+  repeated JoinRequestInfo requests = 1;
+}
+
+message ListMyJoinRequestsRequest {}
+
+message JoinRequestIdRequest {
+  string request_id = 1;
+}

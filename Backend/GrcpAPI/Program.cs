@@ -1,4 +1,9 @@
-using Backend.Shared;
+﻿using Service.Hosting;
+using GrcpAPI.Friends;
+using GrcpAPI.GameServerMatches;
+using GrcpAPI.Matchmaking;
+using GrcpAPI.Players;
+using GrcpAPI.Groups;
 using GrcpAPI.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -13,11 +18,13 @@ await app.PrepareGameplayAsync();
 app.UseAuthentication();
 app.UseAuthorization();
 
-// Same API surface as RestfulAPI: players and matchmaking need a GoTrue token ([Authorize]);
+// Same API surface as RestfulAPI: players, matchmaking and friends need a GoTrue token ([Authorize]);
 // game server callbacks authenticate with the match's server key instead.
 app.MapGrpcService<JwksService>();
 app.MapGrpcService<PlayersService>();
 app.MapGrpcService<MatchmakingGrpcService>();
+app.MapGrpcService<FriendsGrpcService>();
+app.MapGrpcService<GroupsGrpcService>();
 app.MapGrpcService<GameServerMatchesService>();
 app.MapGet("/",
     () =>

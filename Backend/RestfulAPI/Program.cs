@@ -1,11 +1,18 @@
-using Backend.Shared;
+﻿using Service.Hosting;
 using RestfulAPI;
+using RestfulAPI.Friends;
+using RestfulAPI.GameServerMatches;
+using RestfulAPI.Matchmaking;
+using RestfulAPI.Players;
+using RestfulAPI.Groups;
 using Service;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails();
+// Every ServiceException becomes a problem response with its status code (see app.UseExceptionHandler).
+builder.Services.AddExceptionHandler<ServiceExceptionHandler>();
 builder.AddGameplayServices();
 builder.AddGoTrueAuthentication();
 
@@ -30,5 +37,7 @@ app.MapGet("/.well-known/jwks.json", (HttpContext context, JwkService jwkService
 
 app.MapMatchmakingEndpoints();
 app.MapPlayerEndpoints();
+app.MapFriendEndpoints();
+app.MapGroupEndpoints();
 app.MapGameServerMatchEndpoints();
 app.Run();
