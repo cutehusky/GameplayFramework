@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+using Frameworks.Scripts.Core.Profile;
 using Frameworks.Scripts.Core.UI;
 using R3;
 using UnityEngine;
@@ -31,6 +32,8 @@ namespace Frameworks.Scripts.Core.Social
         }
 
         public void Back() => UIManager.Instance.PopPage();
+
+        public void OpenProfile(string playerId) => PlayerProfilePage.Show(playerId);
 
         protected void SetStatus(string message) => _status.Value = message ?? string.Empty;
 

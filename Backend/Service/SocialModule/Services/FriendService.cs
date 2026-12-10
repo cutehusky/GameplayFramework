@@ -14,7 +14,6 @@ public class FriendService(
     AppDbContext dbContext
 )
 {
-    public class FriendException(int statusCode, string message) : ServiceException(statusCode, message);
 
     private static bool IsUniqueViolation(DbUpdateException ex) =>
         ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
@@ -27,7 +26,7 @@ public class FriendService(
         string? message,
         CancellationToken token)
     {
-        message = NormalizeText(message, FriendLimits.RequestMessageMaxLength, "message");
+        message = NormalizeText(message, FriendModelLimits.RequestMessageMaxLength, "message");
         // Implementation for creating a friend request
         // This is a placeholder for the actual logic that would interact with the database or other services.
         if (playerId == bodyReceiverId)
@@ -346,7 +345,7 @@ public class FriendService(
     // has its own column, so neither player can read or overwrite the other's note.
     public async Task SetFriendNoteAsync(Guid playerId, Guid friendId, string? note, CancellationToken token)
     {
-        note = NormalizeText(note, FriendLimits.NoteMaxLength, "note");
+        note = NormalizeText(note, FriendModelLimits.NoteMaxLength, "note");
         var updated = await dbContext.Friends
             .ToLinqToDB()
             .Where(f => f.PlayerId == playerId && f.FriendId == friendId)

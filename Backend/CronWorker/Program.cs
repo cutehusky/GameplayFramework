@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 using Service;
 using Service.GameServerModule.Services;
+using Service.MatchmakingModule.Policies;
 using Service.MatchmakingModule.Services;
 using StackExchange.Redis;
 
@@ -48,7 +49,7 @@ builder.Services.AddScoped<MatchmakingService>();
 builder.Services.AddScoped<IServerAllocator, DockerServerAllocator>();
 builder.Services.AddScoped<GameServerManager>();
 builder.Services.AddScoped<MatchStartService>();
-builder.Services.TryAddSingleton<IMatchStart, MinimumPlayersMatchStart>();
+builder.Services.TryAddSingleton<IMatchStartPolicy, MinimumPlayersMatchStartPolicy>();
 builder.Services.AddScoped<MatchLifecycleService>();
 builder.Services.AddHostedService<MatchmakingScanner>();
 builder.Services.AddHostedService<MatchStartWorker>();

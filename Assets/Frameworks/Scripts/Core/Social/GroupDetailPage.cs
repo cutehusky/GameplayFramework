@@ -10,129 +10,132 @@ using UnityEngine.UI;
 
 namespace Frameworks.Scripts.Core.Social
 {
-    // Built in code; opened with UIManager.ShowPage<GroupDetailPage>().Open(groupId).
+    // Prefab page (Prefabs/Pages/GroupDetailPage); opened with UIManager.ShowPage<GroupDetailPage>().Open(groupId).
     // Members (with role actions), and for the owner/admins: edit, invite, invitations and join requests.
     public class GroupDetailPage : UIViewPage<GroupDetailPageViewModel>
     {
-        private readonly List<Selectable> _rowButtons = new();
-        private RectTransform _list;
-        private TMP_Text _emptyLabel;
+        [Header("Header")]
+        [SerializeField] private Button backButton;
+        [SerializeField] private TMP_Text titleLabel;
+        [SerializeField] private Button refreshButton;
+
+        [Header("Group card")]
+        [SerializeField] private TMP_Text avatarLabel;
+        [SerializeField] private TMP_Text infoLabel;
+        [SerializeField] private TMP_Text descriptionLabel;
+        [SerializeField] private Button editToggleButton;
+        [SerializeField] private Button leaveButton;
+        [SerializeField] private Button deleteButton;
+        [SerializeField] private Button joinButton;
+
+        [Header("Edit form")]
+        [SerializeField] private GameObject editForm;
+        [SerializeField] private TMP_InputField nameInput;
+        [SerializeField] private TMP_InputField descriptionInput;
+        [SerializeField] private Button saveButton;
+
+        // Invite (owner/admin); the message field doubles as the join-request message for non-members.
+        [Header("Invite / message")]
+        [SerializeField] private GameObject composeBar;
+        [SerializeField] private TMP_InputField inviteeInput;
+        [SerializeField] private TMP_InputField messageInput;
+        [SerializeField] private Button inviteButton;
+        [SerializeField] private Button inviteAdminButton;
+
+        [Header("Tabs")]
+        [SerializeField] private Button membersTab;
+        [SerializeField] private Button invitationsTab;
+        [SerializeField] private Button requestsTab;
+
+        [Header("List")]
+        [SerializeField] private TMP_Text statusLabel;
+        [SerializeField] private RectTransform listContent;
+        [SerializeField] private TMP_Text emptyLabel;
+        [SerializeField] private GroupMemberRow memberRowPrefab;
+        [SerializeField] private GroupInvitationRow invitationRowPrefab;
+        [SerializeField] private GroupJoinRequestRow joinRequestRowPrefab;
+
+        private readonly List<ListRow> _rows = new();
+        private bool _bound;
 
         public void Open(string groupId) => ViewModel.Open(groupId);
 
         protected override void Bind()
         {
-            var root = UIBuilder.SetUpPage(gameObject, spacing: 10);
-
-            var header = UIBuilder.Row(root, 56);
-            var backButton = UIBuilder.Button(header, "Back", 120, color: UIBuilder.SecondaryColor);
-            var title = UIBuilder.Label(header, "Group", 34, FontStyles.Bold, flexible: true);
-            var refreshButton = UIBuilder.Button(header, "Refresh", 140, color: UIBuilder.SecondaryColor);
-
-            var info = UIBuilder.Label(root, string.Empty, 18, color: UIBuilder.MutedTextColor);
-            info.richText = true;
-            UIBuilder.Size(info, height: 52);
-
-            // Group actions, shown by role.
-            var actions = UIBuilder.Row(root, 48);
-            var editToggle = UIBuilder.Button(actions, "Edit", 120, color: UIBuilder.SecondaryColor);
-            var leaveButton = UIBuilder.Button(actions, "Leave group", 170, color: UIBuilder.DangerColor);
-            var deleteButton = UIBuilder.Button(actions, "Delete group", 180, color: UIBuilder.DangerColor);
-            var joinButton = UIBuilder.Button(actions, "Request to join", 200);
-
-            var editForm = UIBuilder.Row(root, 64, background: UIBuilder.RowColor, padding: 12);
-            var nameInput = UIBuilder.Input(editForm, "Group name", 44);
             nameInput.characterLimit = GroupApi.NameMaxLength;
-            var descriptionInput = UIBuilder.Input(editForm, "Description", 44);
             descriptionInput.characterLimit = GroupApi.DescriptionMaxLength;
-            var saveButton = UIBuilder.Button(editForm, "Save", 110, 44);
-
-            // Invite form (owner/admin); the message field doubles as the join-request message for non-members.
-            var inviteRow = UIBuilder.Row(root, 52);
-            var inviteeInput = UIBuilder.Input(inviteRow, "Player ID to invite…", 48);
-            var inviteButton = UIBuilder.Button(inviteRow, "Invite", 120, 48);
-            var inviteAdminButton = UIBuilder.Button(inviteRow, "Invite as admin", 190, 48, UIBuilder.SecondaryColor);
-            var messageInput = UIBuilder.Input(root, "Message (optional)", 48);
             messageInput.characterLimit = GroupApi.MessageMaxLength;
 
-            var tabs = UIBuilder.Row(root, 48);
-            var membersTab = UIBuilder.Button(tabs, "Members", 160);
-            var invitationsTab = UIBuilder.Button(tabs, "Invitations", 170);
-            var requestsTab = UIBuilder.Button(tabs, "Join requests", 190);
-
-            var status = UIBuilder.Label(root, string.Empty, 18, color: UIBuilder.MutedTextColor);
-            _list = UIBuilder.ScrollList(root);
-            _emptyLabel = UIBuilder.Label(_list, string.Empty, 20, color: UIBuilder.MutedTextColor);
-
-            BindInput(nameInput, ViewModel.EditName);
-            BindInput(descriptionInput, ViewModel.EditDescription);
-            BindInput(inviteeInput, ViewModel.InviteeId);
-            BindInput(messageInput, ViewModel.InviteMessage);
+            nameInput.BindTo(ViewModel.EditName, this);
+            descriptionInput.BindTo(ViewModel.EditDescription, this);
+            inviteeInput.BindTo(ViewModel.InviteeId, this);
+            messageInput.BindTo(ViewModel.InviteMessage, this);
 
             ViewModel.Group.Subscribe(group =>
             {
-                title.text = group == null ? "Group" : UIBuilder.EscapeRichText(group.Name);
-                info.text = group == null
+                titleLabel.text = group == null ? "Group" : UIUtil.EscapeRichText(group.Name);
+                avatarLabel.text = UIUtil.Initial(group?.Name);
+                infoLabel.text = group == null
                     ? "Loading…"
-                    : $"{group.MemberCount}/{group.MaxMembers} members · Owner: {UIBuilder.EscapeRichText(group.OwnerName)}\n" +
-                      UIBuilder.EscapeRichText(group.Description);
+                    : $"{group.MemberCount}/{group.MaxMembers} members · Owner: {UIUtil.EscapeRichText(group.OwnerName)}";
+                descriptionLabel.text = group == null ? string.Empty : UIUtil.EscapeRichText(group.Description);
+                descriptionLabel.gameObject.SetActive(!string.IsNullOrEmpty(group?.Description));
             }).AddTo(this);
             ViewModel.MyRole.Subscribe(role =>
             {
                 var member = role != null;
                 var owner = role == GroupRoleNames.Owner;
                 var manage = GroupRoleNames.CanManage(role);
-                editToggle.gameObject.SetActive(manage);
+                editToggleButton.gameObject.SetActive(manage);
                 leaveButton.gameObject.SetActive(member && !owner);
                 deleteButton.gameObject.SetActive(owner);
                 joinButton.gameObject.SetActive(!member);
-                inviteRow.gameObject.SetActive(manage);
+                composeBar.SetActive(manage || !member);
+                inviteeInput.gameObject.SetActive(manage);
+                inviteButton.gameObject.SetActive(manage);
                 inviteAdminButton.gameObject.SetActive(owner);
-                messageInput.gameObject.SetActive(manage || !member);
                 invitationsTab.gameObject.SetActive(manage);
                 requestsTab.gameObject.SetActive(manage);
                 RenderCurrentTab();
             }).AddTo(this);
-            ViewModel.IsEditOpen.Subscribe(editForm.gameObject.SetActive).AddTo(this);
+            ViewModel.IsEditOpen.Subscribe(editForm.SetActive).AddTo(this);
             ViewModel.Tab.Subscribe(tab =>
             {
-                UIBuilder.SetTabSelected(membersTab, tab == GroupDetailTab.Members);
-                UIBuilder.SetTabSelected(invitationsTab, tab == GroupDetailTab.Invitations);
-                UIBuilder.SetTabSelected(requestsTab, tab == GroupDetailTab.JoinRequests);
+                UIUtil.SetTabSelected(membersTab, tab == GroupDetailTab.Members);
+                UIUtil.SetTabSelected(invitationsTab, tab == GroupDetailTab.Invitations);
+                UIUtil.SetTabSelected(requestsTab, tab == GroupDetailTab.JoinRequests);
                 RenderCurrentTab();
             }).AddTo(this);
             ViewModel.Members.Subscribe(_ => RenderIf(GroupDetailTab.Members)).AddTo(this);
             ViewModel.Invitations.Subscribe(_ => RenderIf(GroupDetailTab.Invitations)).AddTo(this);
             ViewModel.JoinRequests.Subscribe(_ => RenderIf(GroupDetailTab.JoinRequests)).AddTo(this);
-            ViewModel.Status.Subscribe(text =>
-            {
-                status.text = text;
-                status.gameObject.SetActive(!string.IsNullOrEmpty(text));
-            }).AddTo(this);
+            statusLabel.BindStatus(ViewModel.Status, this);
             ViewModel.IsBusy.Subscribe(busy =>
             {
                 foreach (var button in new Selectable[]
                          {
-                             refreshButton, editToggle, leaveButton, deleteButton, joinButton, saveButton,
+                             refreshButton, editToggleButton, leaveButton, deleteButton, joinButton, saveButton,
                              inviteButton, inviteAdminButton, membersTab, invitationsTab, requestsTab
                          })
                     button.interactable = !busy;
-                foreach (var button in _rowButtons)
-                    button.interactable = !busy;
+                foreach (var row in _rows)
+                    row.SetInteractable(!busy);
             }).AddTo(this);
 
             backButton.OnClickAsObservable().Subscribe(_ => ViewModel.Back()).AddTo(this);
             refreshButton.OnClickAsObservable().Subscribe(_ => ViewModel.RefreshAsync().Forget()).AddTo(this);
-            editToggle.OnClickAsObservable().Subscribe(_ => ViewModel.ToggleEdit()).AddTo(this);
+            editToggleButton.OnClickAsObservable().Subscribe(_ => ViewModel.ToggleEdit()).AddTo(this);
             saveButton.OnClickAsObservable().Subscribe(_ => ViewModel.SaveEditAsync().Forget()).AddTo(this);
-            UIBuilder.OnConfirmedClick(leaveButton, () => ViewModel.LeaveAsync().Forget(), this);
-            UIBuilder.OnConfirmedClick(deleteButton, () => ViewModel.DeleteAsync().Forget(), this);
+            UIUtil.OnConfirmedClick(leaveButton, () => ViewModel.LeaveAsync().Forget(), this);
+            UIUtil.OnConfirmedClick(deleteButton, () => ViewModel.DeleteAsync().Forget(), this);
             joinButton.OnClickAsObservable().Subscribe(_ => ViewModel.RequestToJoinAsync().Forget()).AddTo(this);
             inviteButton.OnClickAsObservable().Subscribe(_ => ViewModel.InviteAsync(false).Forget()).AddTo(this);
             inviteAdminButton.OnClickAsObservable().Subscribe(_ => ViewModel.InviteAsync(true).Forget()).AddTo(this);
             membersTab.OnClickAsObservable().Subscribe(_ => ViewModel.ShowTab(GroupDetailTab.Members)).AddTo(this);
             invitationsTab.OnClickAsObservable().Subscribe(_ => ViewModel.ShowTab(GroupDetailTab.Invitations)).AddTo(this);
             requestsTab.OnClickAsObservable().Subscribe(_ => ViewModel.ShowTab(GroupDetailTab.JoinRequests)).AddTo(this);
+            _bound = true;
+            RenderCurrentTab();
         }
 
         private void RenderIf(GroupDetailTab tab)
@@ -143,10 +146,11 @@ namespace Frameworks.Scripts.Core.Social
 
         private void RenderCurrentTab()
         {
-            if (_list == null)
+            // The subscriptions above fire while Bind is still wiring; render once everything is bound.
+            if (!_bound)
                 return;
-            _rowButtons.Clear();
-            UIBuilder.ClearExcept(_list, _emptyLabel.gameObject);
+            _rows.Clear();
+            UIUtil.ClearExcept(listContent, emptyLabel.gameObject);
             switch (ViewModel.Tab.CurrentValue)
             {
                 case GroupDetailTab.Members:
@@ -163,94 +167,81 @@ namespace Frameworks.Scripts.Core.Social
 
         private void RenderMembers(IReadOnlyList<GroupMemberInfo> members)
         {
-            _emptyLabel.text = "No members.";
-            _emptyLabel.gameObject.SetActive(members.Count == 0);
+            emptyLabel.text = "No members.";
+            emptyLabel.gameObject.SetActive(members.Count == 0);
             foreach (var member in members)
             {
-                var row = NewRow(out var label);
+                var row = AddRow(memberRowPrefab);
                 var you = member.PlayerId == ViewModel.MyPlayerId ? " (you)" : string.Empty;
-                label.text = $"{UIBuilder.EscapeRichText(member.Name)}{you}  <size=75%><b>{member.Role}</b></size>\n" +
-                             $"<size=70%><color=#A6ABB8>{member.PlayerId} · joined {Date(member.JoinedAt)}</color></size>";
+                row.SetContent(member.Name,
+                    $"{UIUtil.EscapeRichText(member.Name)}{you}  <size=75%><b><color=#FFBD74>{member.Role}</color></b></size>",
+                    $"{member.PlayerId} · joined {Date(member.JoinedAt)}");
 
                 var item = member;
-                if (ViewModel.CanChangeRole(member))
-                {
-                    var role = RowButton(row, member.Role == GroupRoleNames.Admin ? "Make member" : "Make admin", 160,
-                        UIBuilder.SecondaryColor);
-                    role.OnClickAsObservable().Subscribe(_ => ViewModel.ToggleAdminAsync(item).Forget()).AddTo(row);
-                    var transfer = RowButton(row, "Make owner", 150, UIBuilder.SecondaryColor);
-                    UIBuilder.OnConfirmedClick(transfer, () => ViewModel.TransferOwnershipAsync(item).Forget(), this,
-                        "Confirm owner?");
-                }
-                if (ViewModel.CanRemove(member))
-                {
-                    var remove = RowButton(row, "Remove", 120, UIBuilder.DangerColor);
-                    UIBuilder.OnConfirmedClick(remove, () => ViewModel.RemoveAsync(item).Forget(), this, "Confirm?");
-                }
+                row.OnAvatarClick(() => ViewModel.OpenProfile(item.PlayerId));
+                var canChangeRole = ViewModel.CanChangeRole(member);
+                row.RoleButton.gameObject.SetActive(canChangeRole);
+                row.OwnerButton.gameObject.SetActive(canChangeRole);
+                row.RemoveButton.gameObject.SetActive(ViewModel.CanRemove(member));
+                row.RoleButton.SetText(member.Role == GroupRoleNames.Admin ? "Make member" : "Make admin");
+                row.RoleButton.OnClickAsObservable().Subscribe(_ => ViewModel.ToggleAdminAsync(item).Forget()).AddTo(row);
+                UIUtil.OnConfirmedClick(row.OwnerButton, () => ViewModel.TransferOwnershipAsync(item).Forget(), row,
+                    "Confirm owner?");
+                UIUtil.OnConfirmedClick(row.RemoveButton, () => ViewModel.RemoveAsync(item).Forget(), row, "Confirm?");
             }
         }
 
         private void RenderInvitations(IReadOnlyList<GroupInvitationInfo> invitations)
         {
-            _emptyLabel.text = "No pending invitations.";
-            _emptyLabel.gameObject.SetActive(invitations.Count == 0);
+            emptyLabel.text = "No pending invitations.";
+            emptyLabel.gameObject.SetActive(invitations.Count == 0);
             foreach (var invitation in invitations)
             {
-                var row = NewRow(out var label);
-                label.text = $"{UIBuilder.EscapeRichText(invitation.InviteeName)}  <size=75%><b>as {invitation.Role}</b></size>\n" +
-                             $"<size=70%><color=#A6ABB8>by {UIBuilder.EscapeRichText(invitation.InviterName)} · {Date(invitation.CreatedAt)}" +
-                             $"{Quote(invitation.Message)}</color></size>";
+                var row = AddRow(invitationRowPrefab);
+                row.SetContent(invitation.InviteeName,
+                    $"{UIUtil.EscapeRichText(invitation.InviteeName)}  <size=75%><b><color=#FFBD74>as {invitation.Role}</color></b></size>",
+                    $"by {UIUtil.EscapeRichText(invitation.InviterName)} · {Date(invitation.CreatedAt)}{Quote(invitation.Message)}");
+                row.ViewButton.gameObject.SetActive(false);
+                row.AcceptButton.gameObject.SetActive(false);
+                row.DeclineButton.gameObject.SetActive(false);
                 var item = invitation;
-                var cancel = RowButton(row, "Withdraw", 130, UIBuilder.SecondaryColor);
-                cancel.OnClickAsObservable().Subscribe(_ => ViewModel.CancelInvitationAsync(item).Forget()).AddTo(row);
+                row.WithdrawButton.OnClickAsObservable()
+                    .Subscribe(_ => ViewModel.CancelInvitationAsync(item).Forget()).AddTo(row);
             }
         }
 
         private void RenderJoinRequests(IReadOnlyList<GroupJoinRequestInfo> requests)
         {
-            _emptyLabel.text = "No pending join requests.";
-            _emptyLabel.gameObject.SetActive(requests.Count == 0);
+            emptyLabel.text = "No pending join requests.";
+            emptyLabel.gameObject.SetActive(requests.Count == 0);
             foreach (var request in requests)
             {
-                var row = NewRow(out var label);
-                label.text = $"{UIBuilder.EscapeRichText(request.RequesterName)}\n" +
-                             $"<size=70%><color=#A6ABB8>{request.RequesterId} · {Date(request.CreatedAt)}" +
-                             $"{Quote(request.Message)}</color></size>";
+                var row = AddRow(joinRequestRowPrefab);
+                row.SetContent(request.RequesterName, UIUtil.EscapeRichText(request.RequesterName),
+                    $"{request.RequesterId} · {Date(request.CreatedAt)}{Quote(request.Message)}");
+                row.ViewButton.gameObject.SetActive(false);
+                row.CancelButton.gameObject.SetActive(false);
                 var item = request;
-                var accept = RowButton(row, "Accept", 120, UIBuilder.ButtonColor);
-                accept.OnClickAsObservable().Subscribe(_ => ViewModel.AcceptJoinRequestAsync(item).Forget()).AddTo(row);
-                var reject = RowButton(row, "Reject", 120, UIBuilder.SecondaryColor);
-                reject.OnClickAsObservable().Subscribe(_ => ViewModel.RejectJoinRequestAsync(item).Forget()).AddTo(row);
+                row.OnAvatarClick(() => ViewModel.OpenProfile(item.RequesterId));
+                row.AcceptButton.OnClickAsObservable()
+                    .Subscribe(_ => ViewModel.AcceptJoinRequestAsync(item).Forget()).AddTo(row);
+                row.RejectButton.OnClickAsObservable()
+                    .Subscribe(_ => ViewModel.RejectJoinRequestAsync(item).Forget()).AddTo(row);
             }
         }
 
-        private RectTransform NewRow(out TMP_Text label)
+        private TRow AddRow<TRow>(TRow prefab) where TRow : ListRow
         {
-            var row = UIBuilder.Row(_list, 76, background: UIBuilder.RowColor, padding: 16);
-            label = UIBuilder.Label(row, string.Empty, 22, flexible: true);
-            label.richText = true;
-            UIBuilder.Size(label, height: 60, flexibleWidth: 1);
+            var row = Instantiate(prefab, listContent);
+            row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
+            _rows.Add(row);
             return row;
-        }
-
-        private Button RowButton(RectTransform row, string text, float width, Color color)
-        {
-            var button = UIBuilder.Button(row, text, width, 44, color);
-            button.interactable = !ViewModel.IsBusy.CurrentValue;
-            _rowButtons.Add(button);
-            return button;
         }
 
         private static string Date(long unixMs) =>
             DateTimeOffset.FromUnixTimeMilliseconds(unixMs).LocalDateTime.ToString("g");
 
         private static string Quote(string message) =>
-            string.IsNullOrEmpty(message) ? string.Empty : $"\n<i>“{UIBuilder.EscapeRichText(message)}”</i>";
-
-        private void BindInput(TMP_InputField field, ReactiveProperty<string> value)
-        {
-            field.OnValueChangedAsObservable().Subscribe(text => value.Value = text).AddTo(this);
-            value.Subscribe(field.SetTextWithoutNotify).AddTo(this);
-        }
+            string.IsNullOrEmpty(message) ? string.Empty : $"\n<i>“{UIUtil.EscapeRichText(message)}”</i>";
     }
 }

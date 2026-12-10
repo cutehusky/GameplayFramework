@@ -1,10 +1,15 @@
 using System.Text.Json;
+using LinqToDB;
+using LinqToDB.DataProvider.PostgreSQL;
+using LinqToDB.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Service.GameServerModule.Models;
 using Service.GameServerModule.Services;
 using Service.MatchmakingModule.Models;
+using Service.MatchmakingModule.Policies;
+using Service.MatchmakingModule.Types;
 
 namespace Service.MatchmakingModule.Services;
 
@@ -12,7 +17,7 @@ public sealed class MatchLifecycleService(
     AppDbContext db,
     GameServerManager servers,
     IMatchmakingStore tickets,
-    IMatchStart matchStart,
+    IMatchStartPolicy matchStartPolicy,
     GameServerHeartbeatStore heartbeats,
     TimeoutOptions timeouts,
     MatchmakingServiceOptions matchmakingOptions,
@@ -124,13 +129,24 @@ public sealed class MatchLifecycleService(
         }
     }
 
+    // Locks the match row (SELECT ... FOR UPDATE through linq2db) until the current transaction ends, then
+    // loads it through EF so changes to it are tracked and saved. Null if there is no such match.
+    private async Task<Match?> LoadMatchForUpdateAsync(Guid matchId, CancellationToken cancellationToken)
+    {
+        var locked = await LinqToDB.Async.AsyncExtensions.ToListAsync(db.Matches
+            .ToLinqToDB()
+            .SubQueryHint(PostgreSQLHints.ForUpdate)
+            .Where(m => m.MatchId == matchId)
+            .Select(m => m.MatchId), cancellationToken);
+        if (locked.Count == 0)
+            return null;
+        return await db.Matches.SingleAsync(m => m.MatchId == matchId, cancellationToken);
+    }
+
     private async Task<Match> LoadAssignedMatchAsync(Guid matchId, Guid serverId, bool allowTerminalReplay,
         CancellationToken cancellationToken)
     {
-        var matches = await db.Matches
-            .FromSqlInterpolated($"""SELECT * FROM "Matches" WHERE "MatchId" = {matchId} FOR UPDATE""")
-            .ToListAsync(cancellationToken);
-        var match = matches.SingleOrDefault();
+        var match = await LoadMatchForUpdateAsync(matchId, cancellationToken);
         if (match is null)
             throw new MatchmakingException(404, "Match not found.");
 
@@ -330,10 +346,7 @@ public sealed class MatchLifecycleService(
             Match match;
             await using (var transaction = await db.Database.BeginTransactionAsync(token))
             {
-                var matches = await db.Matches
-                    .FromSqlInterpolated($"""SELECT * FROM "Matches" WHERE "MatchId" = {matchId} FOR UPDATE""")
-                    .ToListAsync(token);
-                if (matches.SingleOrDefault() is not { Status: MatchStatus.InProgress } locked)
+                if (await LoadMatchForUpdateAsync(matchId, token) is not { Status: MatchStatus.InProgress } locked)
                     return false;
                 await db.Entry(locked).Reference(value => value.Server).LoadAsync(token);
                 if (!stillApplies(locked))
@@ -368,7 +381,7 @@ public sealed class MatchLifecycleService(
 
     private void ApplyDecision(Match match, IReadOnlySet<Guid> joined, DateTime now)
     {
-        var canContinue = matchStart.Decision(match, joined);
+        var canContinue = matchStartPolicy.Decision(match, joined);
         if (canContinue)
         {
             var maxDuration = matchmakingOptions.Queues.TryGetValue(match.QueueId, out var rules)

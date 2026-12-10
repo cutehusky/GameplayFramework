@@ -19,7 +19,8 @@ internal static class GroupViews
             OwnerName = group.Owner.Name,
             MemberCount = memberCount,
             MaxMembers = maxMembers,
-            CreatedAt = UnixMs(group.CreatedAt)
+            CreatedAt = UnixMs(group.CreatedAt),
+            ChatRoomId = group.ChatRoomId.ToString("D")
         };
         if (myRole is not null) info.MyRole = myRole;
         return info;

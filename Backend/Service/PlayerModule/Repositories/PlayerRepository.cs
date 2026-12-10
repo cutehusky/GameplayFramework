@@ -6,6 +6,7 @@ using LinqToDB.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Service.PlayerModule.Models;
+using Service.PlayerModule.Policies;
 using StackExchange.Redis;
 
 namespace Service.PlayerModule.Repositories;
@@ -14,6 +15,7 @@ public sealed class PlayerRepository(
     AppDbContext db,
     IConnectionMultiplexer redis,
     TimeoutOptions timeouts,
+    IUserProfilePolicy profilePolicy,
     ILogger<PlayerRepository> logger) : IPlayerRepository
 {
     private TimeSpan ProfileTtl => timeouts.PlayerProfileCacheTtl;
@@ -25,6 +27,8 @@ public sealed class PlayerRepository(
             return existing;
         var playerId = Guid.CreateVersion7();
         var initialName = string.IsNullOrWhiteSpace(name) ? $"Player-{playerId:N}" : name;
+        var avatarId = profilePolicy.DefaultAvatar;
+        var backgroundId = profilePolicy.DefaultBackground;
 
         // A null update setter makes this INSERT ... ON CONFLICT ("AuthId") DO NOTHING,
         // so a concurrent first sign-in for the same account keeps the row that won.
@@ -34,6 +38,8 @@ public sealed class PlayerRepository(
                 Id = playerId,
                 Name = initialName,
                 AuthId = authId,
+                AvatarId = avatarId,
+                BackgroundId = backgroundId,
                 Status = PlayerStatus.Active
             },
             null,
@@ -63,6 +69,8 @@ public sealed class PlayerRepository(
                     Id = profile.Id,
                     Name = profile.Name,
                     AuthId = profile.AuthId,
+                    AvatarId = profile.AvatarId,
+                    BackgroundId = profile.BackgroundId,
                     Status = profile.Status
                 };
             }
@@ -80,6 +88,8 @@ public sealed class PlayerRepository(
                 Id = player.Id, 
                 AuthId = player.AuthId,
                 Name = player.Name,
+                AvatarId = player.AvatarId,
+                BackgroundId = player.BackgroundId,
                 Status = player.Status
             })
             .SingleOrDefaultAsync(cancellationToken);
@@ -88,10 +98,7 @@ public sealed class PlayerRepository(
         if (player is null)
             return null;
 
-        var payload = JsonSerializer.Serialize(new CachedProfile
-        {
-            Id = player.Id, Name = player.Name, AuthId = player.AuthId,  Status = player.Status
-        });
+        var payload = JsonSerializer.Serialize(CachedProfile.From(player));
         try
         {
             await redis.GetDatabase().StringSetAsync(authKey, payload, ProfileTtl).WaitAsync(cancellationToken);
@@ -128,6 +135,8 @@ public sealed class PlayerRepository(
                     Id = profile.Id, 
                     AuthId = profile.AuthId,
                     Name = profile.Name,
+                    AvatarId = profile.AvatarId,
+                    BackgroundId = profile.BackgroundId,
                     Status = profile.Status
                 };
             }
@@ -140,14 +149,18 @@ public sealed class PlayerRepository(
         cancellationToken.ThrowIfCancellationRequested();
         var player = await db.Players.AsNoTracking()
             .Where(player => player.Id == playerId)
-            .Select(player => new Player { Id = player.Id, Name = player.Name, AuthId = player.AuthId, Status = player.Status })
+            .Select(player => new Player
+            {
+                Id = player.Id, Name = player.Name, AuthId = player.AuthId, AvatarId = player.AvatarId,
+                BackgroundId = player.BackgroundId, Status = player.Status
+            })
             .SingleOrDefaultAsync(cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
         if (player is null)
             return null;
 
-        var payload = JsonSerializer.Serialize(new CachedProfile { Id = player.Id, Name = player.Name,  AuthId = player.AuthId, Status = player.Status });
+        var payload = JsonSerializer.Serialize(CachedProfile.From(player));
         try
         {
             await redis.GetDatabase().StringSetAsync(key, payload, ProfileTtl).WaitAsync(cancellationToken);
@@ -194,6 +207,8 @@ public sealed class PlayerRepository(
                 Id = player.Id, 
                 Name = player.Name,  
                 AuthId = player.AuthId,
+                AvatarId = player.AvatarId,
+                BackgroundId = player.BackgroundId,
                 Status = player.Status
             })
             .SubQueryHint(PostgreSQLHints.ForShare), cancellationToken);
@@ -222,5 +237,14 @@ public sealed class PlayerRepository(
         public required string AuthId { get; init; }
         // Required so entries cached before this field existed fail to deserialize and fall back to the database.
         public required PlayerStatus Status { get; init; }
+        // Required for the same reason: entries cached before avatars existed are re-read from the database.
+        public required string AvatarId { get; init; }
+        public required string BackgroundId { get; init; }
+
+        public static CachedProfile From(Player player) => new()
+        {
+            Id = player.Id, Name = player.Name, AuthId = player.AuthId, Status = player.Status,
+            AvatarId = player.AvatarId, BackgroundId = player.BackgroundId
+        };
     }
 }

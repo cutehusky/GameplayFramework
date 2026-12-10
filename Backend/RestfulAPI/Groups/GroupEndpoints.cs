@@ -37,6 +37,22 @@ internal static class GroupEndpoints
             return Results.Ok(list.Select(item => item.Group.ToView(item.MemberCount, service.MaxMembersPerGroup)));
         });
 
+        // The group rules from IGroupPolicy, so clients don't hard-code role and action names.
+        groups.MapGet("/roles", async (ClaimsPrincipal principal,
+            PlayerService players, GroupService service, CancellationToken token) =>
+        {
+            await PlayerIdAsync(principal, players, token);
+            return Results.Ok(new GroupRolesView(service.GetAllMemberRoles(),
+                service.OwnerRole, service.AdminRole, service.MemberRole));
+        });
+
+        groups.MapGet("/actions", async (ClaimsPrincipal principal,
+            PlayerService players, GroupService service, CancellationToken token) =>
+        {
+            await PlayerIdAsync(principal, players, token);
+            return Results.Ok(new GroupActionsView(service.GetAllActions()));
+        });
+
         groups.MapGet("/mine", async (ClaimsPrincipal principal,
             PlayerService players, GroupService service, CancellationToken token) =>
         {

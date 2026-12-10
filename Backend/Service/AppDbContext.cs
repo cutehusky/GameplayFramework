@@ -125,10 +125,20 @@ public class AppDbContext(
         builder.Entity<ChatRoom>()
             .HasMany(c => c.Participants)
             .WithMany(p => p.ChatRooms);
+        builder.Entity<Group>()
+            .HasOne(c => c.ChatRoom)
+            .WithOne(cr => cr.Group)
+            .HasForeignKey<Group>(c => c.ChatRoomId);
         
-        builder.Entity<Message>().HasOne(m => m.Sender).WithMany().HasForeignKey(m => m.SenderId);
-        builder.Entity<Message>().HasOne(m => m.Receiver).WithMany().HasForeignKey(m => m.ReceiverId);
-        builder.Entity<Message>().HasOne(m => m.Room).WithMany(r => r.Messages).HasForeignKey(m => m.RoomId);
+        builder.Entity<Message>().HasOne(m => m.Sender)
+            .WithMany()
+            .HasForeignKey(m => m.SenderId);
+        builder.Entity<Message>().HasOne(m => m.Receiver)
+            .WithMany()
+            .HasForeignKey(m => m.ReceiverId);
+        builder.Entity<Message>().HasOne(m => m.Room)
+            .WithMany(r => r.Messages)
+            .HasForeignKey(m => m.RoomId);
         
         
         

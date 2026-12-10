@@ -10,14 +10,45 @@ service Players {
   rpc InitializePlayer (InitializePlayerRequest) returns (PlayerReply);
   // GET /players/me: NOT_FOUND until InitializePlayer has been called.
   rpc GetMe (GetMeRequest) returns (PlayerReply);
+  // PATCH /players/me: changes the caller's name, avatar and/or profile background; unset fields stay as they are.
+  // INVALID_ARGUMENT when IUserProfilePolicy rejects a value, PERMISSION_DENIED when banned.
+  rpc UpdateMe (UpdateMeRequest) returns (PlayerReply);
+  // GET /players/appearances: the avatars and backgrounds the caller may pick, the defaults and name limits.
+  rpc GetAppearances (GetAppearancesRequest) returns (AppearancesReply);
+  // GET /players/{playerId}: another player's public profile. NOT_FOUND for an unknown player.
+  rpc GetPlayer (GetPlayerRequest) returns (PlayerReply);
 }
 
 message InitializePlayerRequest {}
 
 message GetMeRequest {}
 
+message UpdateMeRequest {
+  optional string name = 1;
+  optional string avatar_id = 2;
+  optional string background_id = 3;
+}
+
+message GetAppearancesRequest {}
+
+message AppearancesReply {
+  repeated string avatars = 1;
+  repeated string backgrounds = 2;
+  string default_avatar = 3;
+  string default_background = 4;
+  int32 name_min_length = 5;
+  int32 name_max_length = 6;
+}
+
+message GetPlayerRequest {
+  string player_id = 1;
+}
+
 message PlayerReply {
   // Player.Id: the gameplay ID used by tickets, rosters and connection tokens (not the auth subject).
   string id = 1;
   string name = 2;
+  // Ids from GetAppearances.
+  string avatar_id = 3;
+  string background_id = 4;
 }

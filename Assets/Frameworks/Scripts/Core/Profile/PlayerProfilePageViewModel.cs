@@ -1,0 +1,148 @@
+using System;
+using System.Collections.Generic;
+using Cysharp.Threading.Tasks;
+using Frameworks.Scripts.Core.Auth.Services;
+using Frameworks.Scripts.Core.Social;
+using R3;
+using UnityEngine;
+
+namespace Frameworks.Scripts.Core.Profile
+{
+    // A player's profile. The signed-in player's own profile is editable: name, avatar and background.
+    public class PlayerProfilePageViewModel : SocialPageViewModel
+    {
+        private readonly ReactiveProperty<PlayerProfileInfo> _profile = new(null);
+        private readonly ReactiveProperty<bool> _isOwn = new(false);
+        private readonly ReactiveProperty<IReadOnlyList<string>> _avatarOptions = new(Array.Empty<string>());
+        private readonly ReactiveProperty<IReadOnlyList<string>> _backgroundOptions = new(Array.Empty<string>());
+        private readonly ReactiveProperty<string> _selectedAvatar = new(null);
+        private readonly ReactiveProperty<string> _selectedBackground = new(null);
+        private readonly ReactiveProperty<bool> _hasChanges = new(false);
+        private string _playerId;
+        private int _nameMinLength = 3;
+        private int _nameMaxLength = 32;
+
+        public ReadOnlyReactiveProperty<PlayerProfileInfo> Profile => _profile;
+        public ReadOnlyReactiveProperty<bool> IsOwn => _isOwn;
+        public ReadOnlyReactiveProperty<IReadOnlyList<string>> AvatarOptions => _avatarOptions;
+        public ReadOnlyReactiveProperty<IReadOnlyList<string>> BackgroundOptions => _backgroundOptions;
+        public ReadOnlyReactiveProperty<string> SelectedAvatar => _selectedAvatar;
+        public ReadOnlyReactiveProperty<string> SelectedBackground => _selectedBackground;
+        public ReadOnlyReactiveProperty<bool> HasChanges => _hasChanges;
+        public ReactiveProperty<string> NameDraft { get; } = new(string.Empty);
+        public int NameMaxLength => _nameMaxLength;
+
+        public PlayerProfilePageViewModel()
+        {
+            Disposables.Add(_profile);
+            Disposables.Add(_isOwn);
+            Disposables.Add(_avatarOptions);
+            Disposables.Add(_backgroundOptions);
+            Disposables.Add(_selectedAvatar);
+            Disposables.Add(_selectedBackground);
+            Disposables.Add(_hasChanges);
+            Disposables.Add(NameDraft);
+            Disposables.Add(NameDraft.Subscribe(_ => UpdateHasChanges()));
+        }
+
+        // Called right after the page is shown (PlayerProfilePage.Show). playerId null opens the own profile.
+        public void Open(string playerId)
+        {
+            var ownId = AuthService.Instance.PlayerSession?.PlayerId;
+            _playerId = string.IsNullOrEmpty(playerId) ? ownId : playerId;
+            _isOwn.Value = _playerId == ownId;
+            RefreshAsync().Forget();
+        }
+
+        public async UniTask RefreshAsync() => await RunAsync(async token =>
+        {
+            PlayerProfileInfo profile;
+            if (_isOwn.Value)
+            {
+                var options = await PlayerProfileApi.GetAppearanceOptionsAsync(token);
+                _nameMinLength = options.NameMinLength;
+                _nameMaxLength = options.NameMaxLength;
+                _avatarOptions.Value = options.Avatars;
+                _backgroundOptions.Value = options.Backgrounds;
+                profile = await PlayerProfileApi.GetMyProfileAsync(token);
+            }
+            else
+            {
+                profile = await PlayerProfileApi.GetProfileAsync(_playerId, token);
+            }
+            Apply(profile);
+        });
+
+        public void SelectAvatar(string id)
+        {
+            _selectedAvatar.Value = id;
+            UpdateHasChanges();
+        }
+
+        public void SelectBackground(string id)
+        {
+            _selectedBackground.Value = id;
+            UpdateHasChanges();
+        }
+
+        public void ResetChanges()
+        {
+            Apply(_profile.Value);
+            SetStatus(string.Empty);
+        }
+
+        public async UniTask SaveAsync()
+        {
+            var profile = _profile.Value;
+            if (!_isOwn.Value || profile == null || !_hasChanges.Value)
+                return;
+            var name = NameDraft.Value?.Trim() ?? string.Empty;
+            if (name != profile.Name && (name.Length < _nameMinLength || name.Length > _nameMaxLength))
+            {
+                SetStatus($"Your name must be {_nameMinLength}-{_nameMaxLength} characters.");
+                return;
+            }
+
+            PlayerProfileInfo updated = null;
+            var saved = await RunAsync(async token =>
+            {
+                updated = await PlayerProfileApi.UpdateMyProfileAsync(
+                    name != profile.Name ? name : null,
+                    _selectedAvatar.Value != profile.AvatarId ? _selectedAvatar.Value : null,
+                    _selectedBackground.Value != profile.BackgroundId ? _selectedBackground.Value : null,
+                    token);
+            }, "Profile saved.");
+            if (saved && updated != null)
+                Apply(updated);
+        }
+
+        public void CopyPlayerId()
+        {
+            var id = _profile.Value?.Id;
+            if (string.IsNullOrEmpty(id))
+                return;
+            GUIUtility.systemCopyBuffer = id;
+            SetStatus("Player ID copied.");
+        }
+
+        private void Apply(PlayerProfileInfo profile)
+        {
+            if (profile == null)
+                return;
+            _profile.Value = profile;
+            _selectedAvatar.Value = profile.AvatarId;
+            _selectedBackground.Value = profile.BackgroundId;
+            NameDraft.Value = profile.Name ?? string.Empty;
+            UpdateHasChanges();
+        }
+
+        private void UpdateHasChanges()
+        {
+            var profile = _profile.Value;
+            _hasChanges.Value = profile != null && _isOwn.Value &&
+                                ((NameDraft.Value?.Trim() ?? string.Empty) != profile.Name ||
+                                 _selectedAvatar.Value != profile.AvatarId ||
+                                 _selectedBackground.Value != profile.BackgroundId);
+        }
+    }
+}

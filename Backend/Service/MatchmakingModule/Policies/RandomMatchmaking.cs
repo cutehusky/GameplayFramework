@@ -1,11 +1,6 @@
 using Service.MatchmakingModule.Types;
 
-namespace Service.MatchmakingModule.Services;
-
-public interface IMatchmaking
-{
-    IReadOnlyList<TicketRecord[]> Match(IReadOnlyList<TicketRecord> tickets, int groupSize);
-}
+namespace Service.MatchmakingModule.Policies;
 
 public sealed class RandomMatchmaking : IMatchmaking
 {

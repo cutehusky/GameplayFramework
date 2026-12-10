@@ -12,5 +12,8 @@
         // PlayerId is Player.Id, used for tickets, rosters and connection tokens; it differs from AuthId.
         public string PlayerId;
         public string Name;
+        // Ids from GET /players/appearances.
+        public string AvatarId;
+        public string BackgroundId;
     }
 }

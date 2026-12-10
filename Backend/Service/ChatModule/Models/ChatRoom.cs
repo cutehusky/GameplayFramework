@@ -9,5 +9,6 @@ public class ChatRoom
     public required string Name { get; set; }
     public List<Player> Participants { get; set; } = [];
     public List<Message> Messages { get; set; } = [];
+    
     public Group? Group;
 }

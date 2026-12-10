@@ -18,16 +18,10 @@ public class Friend
 
     // Private notes: PlayerNote is written and seen only by PlayerId (about FriendId),
     // FriendNote only by FriendId (about PlayerId). See FriendService.SetFriendNoteAsync.
-    [MaxLength(FriendLimits.NoteMaxLength)]
+    [MaxLength(FriendModelLimits.NoteMaxLength)]
     public string? PlayerNote { get; set; }
-    [MaxLength(FriendLimits.NoteMaxLength)]
+    [MaxLength(FriendModelLimits.NoteMaxLength)]
     public string? FriendNote { get; set; }
-}
-
-public static class FriendLimits
-{
-    public const int RequestMessageMaxLength = 200;
-    public const int NoteMaxLength = 200;
 }
 
 public class BlacklistEntry
@@ -53,7 +47,7 @@ public class FriendRequest
     
     public required DateTime CreatedAt { get; set; }
     // Optional text from the requester, shown to the receiver.
-    [MaxLength(FriendLimits.RequestMessageMaxLength)]
+    [MaxLength(FriendModelLimits.RequestMessageMaxLength)]
     public string? Message { get; set; }
     public DateTime? AcceptedAt { get; set; }
     public DateTime? RejectedAt { get; set; }

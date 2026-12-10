@@ -116,24 +116,17 @@ namespace Frameworks.Scripts.Core.UI
             return instance;
         }
         
-        // Shows a page that builds its own UI in code (no prefab): creates a full-screen object on the
-        // canvas and adds the page component, which binds in Awake.
+        // Shows the page prefab registered under the page type's name (e.g. "FriendsPage") and returns its
+        // component. Synchronous, so the registry entry must hold a prefab rather than an addressable reference.
         public TPage ShowPage<TPage>(bool replaceCurrent = false) where TPage : UIViewBase
         {
-            var instance = new GameObject(typeof(TPage).Name, typeof(RectTransform));
-            instance.layer = canvas.gameObject.layer;
-            var rect = (RectTransform)instance.transform;
-            rect.SetParent(canvas.transform, false);
-            rect.anchorMin = Vector2.zero;
-            rect.anchorMax = Vector2.one;
-            rect.offsetMin = Vector2.zero;
-            rect.offsetMax = Vector2.zero;
-            var page = instance.AddComponent<TPage>();
-
-            if (replaceCurrent)
-                PopPage();
-
-            PageStack.Push(instance);
+            var key = typeof(TPage).Name;
+            var prefab = pageRegistry.FirstOrDefault(entry => entry.key == key).prefab;
+            if (prefab == null)
+                throw new Exception($"No page prefab registered under '{key}' in the UIManager page registry.");
+            var instance = ShowPage(prefab, replaceCurrent);
+            if (!instance.TryGetComponent<TPage>(out var page))
+                throw new Exception($"The page prefab registered under '{key}' has no {key} component.");
             return page;
         }
 

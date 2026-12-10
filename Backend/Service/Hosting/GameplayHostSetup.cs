@@ -11,9 +11,12 @@ using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
 using Service.GameServerModule.Services;
+using Service.MatchmakingModule.Policies;
 using Service.MatchmakingModule.Services;
+using Service.PlayerModule.Policies;
 using Service.PlayerModule.Repositories;
 using Service.PlayerModule.Services;
+using Service.SocialModule.Policies;
 using Service.SocialModule.Services;
 using StackExchange.Redis;
 
@@ -60,16 +63,21 @@ public static class GameplayHostSetup
         services.AddSingleton<GameServerHeartbeatStore>();
         services.TryAddScoped<IQueueSelector, DefaultQueueSelector>();
         services.TryAddSingleton<IMatchmaking, RandomMatchmaking>();
-        services.TryAddSingleton<IMatchStart, MinimumPlayersMatchStart>();
+        services.TryAddSingleton<IMatchStartPolicy, MinimumPlayersMatchStartPolicy>();
         services.TryAddScoped<IServerAllocator, DockerServerAllocator>();
         services.AddScoped<GameServerManager>();
         services.AddScoped<MatchmakingService>();
         services.AddScoped<MatchLifecycleService>();
         services.AddScoped<IPlayerRepository, PlayerRepository>();
+        var appearanceOptions = configuration.GetSection(DefaultPlayerAppearanceOptions.SectionName)
+            .Get<DefaultPlayerAppearanceOptions>() ?? new DefaultPlayerAppearanceOptions();
+        appearanceOptions.Validate();
+        services.AddSingleton(appearanceOptions);
+        services.TryAddSingleton<IUserProfilePolicy, DefaultUserProfilePolicy>();
         services.AddScoped<PlayerService>();
         services.AddScoped<FriendService>();
-        var groupOptions = configuration.GetSection(GroupPolicyOptions.SectionName).Get<GroupPolicyOptions>()
-            ?? new GroupPolicyOptions();
+        var groupOptions = configuration.GetSection(DefaultGroupPolicyOptions.SectionName).Get<DefaultGroupPolicyOptions>()
+            ?? new DefaultGroupPolicyOptions();
         groupOptions.Validate();
         services.AddSingleton(groupOptions);
         // Replace before calling AddGameplayServices (or register your own IGroupPolicy first) for custom limits.

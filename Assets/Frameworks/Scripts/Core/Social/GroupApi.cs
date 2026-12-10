@@ -21,6 +21,8 @@ namespace Frameworks.Scripts.Core.Social
         public long CreatedAt { get; set; }
         // The caller's role (Owner, Admin, Member); only set by ListMyGroupsAsync.
         public string MyRole { get; set; }
+        // The group's chat room, created with the group.
+        public string ChatRoomId { get; set; }
     }
 
     public sealed class GroupMemberInfo

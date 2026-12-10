@@ -1,0 +1,72 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e817e2b8801b0674f874ba1453bfda29, type: 3}
+  m_Name: PlayerAppearanceCatalog
+  m_EditorClassIdentifier: Assembly-CSharp::Frameworks.Scripts.Core.Profile.PlayerAppearanceCatalog
+  avatars:
+  - id: fox
+    displayName: Fox
+    sprite: {fileID: 21300000, guid: a372f5c008215b845a1963247996fc50, type: 3}
+    accent: {r: 0.9411765, g: 0.5411765, b: 0.23529412, a: 1}
+  - id: owl
+    displayName: Owl
+    sprite: {fileID: 21300000, guid: 096a093f60b46454e9a30963bcd982b9, type: 3}
+    accent: {r: 0.6901961, g: 0.5411765, b: 0.40784314, a: 1}
+  - id: wolf
+    displayName: Wolf
+    sprite: {fileID: 21300000, guid: 88bd85020af3dc24a8c72a3d36ac8554, type: 3}
+    accent: {r: 0.5411765, g: 0.5803922, b: 0.6509804, a: 1}
+  - id: bear
+    displayName: Bear
+    sprite: {fileID: 21300000, guid: 5429240e80b27724b9911ee1b78e0e53, type: 3}
+    accent: {r: 0.627451, g: 0.4392157, b: 0.2901961, a: 1}
+  - id: cat
+    displayName: Cat
+    sprite: {fileID: 21300000, guid: 61411fae2d4ef674d883eb4e60107d98, type: 3}
+    accent: {r: 0.7647059, g: 0.78431374, b: 0.8392157, a: 1}
+  - id: panda
+    displayName: Panda
+    sprite: {fileID: 21300000, guid: 04463580d706c3848bd23129f50bf842, type: 3}
+    accent: {r: 0.95686275, g: 0.95686275, b: 0.9490196, a: 1}
+  - id: dragon
+    displayName: Dragon
+    sprite: {fileID: 21300000, guid: bbd250233a3ea8a4c8c498e78c9b83bd, type: 3}
+    accent: {r: 0.29803923, g: 0.6862745, b: 0.47843137, a: 1}
+  - id: robot
+    displayName: Robot
+    sprite: {fileID: 21300000, guid: b8fae4850309b1742ab38e496cf2653f, type: 3}
+    accent: {r: 0.36078432, g: 0.88235295, b: 0.9019608, a: 1}
+  backgrounds:
+  - id: dusk
+    displayName: Dusk
+    sprite: {fileID: 21300000, guid: d221cb5919e81a44aba318e5c093565c, type: 3}
+    accent: {r: 0.9490196, g: 0.54901963, b: 0.35686275, a: 1}
+  - id: ocean
+    displayName: Ocean
+    sprite: {fileID: 21300000, guid: 980b7450985f5824398700ef848fefee, type: 3}
+    accent: {r: 0.12156863, g: 0.63529414, b: 0.6509804, a: 1}
+  - id: forest
+    displayName: Forest
+    sprite: {fileID: 21300000, guid: f5476613bd53a0d4290a16933de64742, type: 3}
+    accent: {r: 0.24313726, g: 0.48235294, b: 0.30980393, a: 1}
+  - id: ember
+    displayName: Ember
+    sprite: {fileID: 21300000, guid: 390f892ea8964fe4f8c4fcf582a6ab78, type: 3}
+    accent: {r: 0.8862745, g: 0.33333334, b: 0.1764706, a: 1}
+  - id: aurora
+    displayName: Aurora
+    sprite: {fileID: 21300000, guid: 6c271c2a6950f8b4592433a9bc5c08f9, type: 3}
+    accent: {r: 0.22352941, g: 0.9019608, b: 0.627451, a: 1}
+  - id: midnight
+    displayName: Midnight
+    sprite: {fileID: 21300000, guid: 3f5e8c3a08f8bf041a230e5bfc1bb69e, type: 3}
+    accent: {r: 0.42352942, g: 0.48235294, b: 1, a: 1}

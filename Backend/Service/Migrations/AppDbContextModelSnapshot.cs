@@ -68,7 +68,7 @@ namespace Service.Migrations
                     b.Property<Guid>("ReceiverId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("RoomId")
+                    b.Property<Guid?>("RoomId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("SenderId")
@@ -248,11 +248,23 @@ namespace Service.Migrations
 
                     b.Property<string>("AuthId")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("AvatarId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("BackgroundId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<string>("Name")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");
@@ -360,6 +372,9 @@ namespace Service.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<Guid>("ChatRoomId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -377,6 +392,9 @@ namespace Service.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ChatRoomId")
+                        .IsUnique();
 
                     b.HasIndex("OwnerId");
 
@@ -417,8 +435,8 @@ namespace Service.Migrations
 
                     b.Property<string>("Role")
                         .IsRequired()
-                        .HasMaxLength(16)
-                        .HasColumnType("character varying(16)");
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.HasKey("Id");
 
@@ -486,8 +504,8 @@ namespace Service.Migrations
 
                     b.Property<string>("Role")
                         .IsRequired()
-                        .HasMaxLength(16)
-                        .HasColumnType("character varying(16)");
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.HasKey("GroupId", "PlayerId");
 
@@ -525,9 +543,7 @@ namespace Service.Migrations
 
                     b.HasOne("Service.ChatModule.Models.ChatRoom", "Room")
                         .WithMany("Messages")
-                        .HasForeignKey("RoomId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .HasForeignKey("RoomId");
 
                     b.HasOne("Service.PlayerModule.Models.Player", "Sender")
                         .WithMany()
@@ -637,11 +653,19 @@ namespace Service.Migrations
 
             modelBuilder.Entity("Service.SocialModule.Models.Group", b =>
                 {
+                    b.HasOne("Service.ChatModule.Models.ChatRoom", "ChatRoom")
+                        .WithOne("Group")
+                        .HasForeignKey("Service.SocialModule.Models.Group", "ChatRoomId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
                     b.HasOne("Service.PlayerModule.Models.Player", "Owner")
                         .WithMany()
                         .HasForeignKey("OwnerId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("ChatRoom");
 
                     b.Navigation("Owner");
                 });
@@ -713,6 +737,8 @@ namespace Service.Migrations
 
             modelBuilder.Entity("Service.ChatModule.Models.ChatRoom", b =>
                 {
+                    b.Navigation("Group");
+
                     b.Navigation("Messages");
                 });
 

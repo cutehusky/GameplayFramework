@@ -50,6 +50,22 @@ public sealed class GroupsGrpcService(GroupService groups, PlayerService players
         return group.ToInfo(count, groups.MaxMembersPerGroup);
     }
 
+    public override async Task<RolesReply> GetRoles(GetRolesRequest request, ServerCallContext context)
+    {
+        await PlayerIdAsync(context);
+        var reply = new RolesReply { OwnerRole = groups.OwnerRole, AdminRole = groups.AdminRole, MemberRole = groups.MemberRole };
+        reply.Roles.AddRange(groups.GetAllMemberRoles());
+        return reply;
+    }
+
+    public override async Task<ActionsReply> GetActions(GetActionsRequest request, ServerCallContext context)
+    {
+        await PlayerIdAsync(context);
+        var reply = new ActionsReply();
+        reply.Actions.AddRange(groups.GetAllActions());
+        return reply;
+    }
+
     public override async Task<Empty> UpdateGroup(UpdateGroupRequest request, ServerCallContext context)
     {
         var groupId = GrpcCalls.ParseId(request.GroupId, "group_id");

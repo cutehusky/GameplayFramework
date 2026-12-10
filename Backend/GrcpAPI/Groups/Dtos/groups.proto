@@ -24,6 +24,10 @@ service Groups {
   rpc UpdateGroup (UpdateGroupRequest) returns (google.protobuf.Empty);
   // DELETE /groups/{group_id}. Owner only.
   rpc DeleteGroup (GroupIdRequest) returns (google.protobuf.Empty);
+  // GET /groups/roles: every role (highest first) and the owner, admin and member role names (IGroupPolicy).
+  rpc GetRoles (GetRolesRequest) returns (RolesReply);
+  // GET /groups/actions: every action name IGroupPolicy.AllowAction knows.
+  rpc GetActions (GetActionsRequest) returns (ActionsReply);
 
   // GET /groups/{group_id}/members. Owner first, then admins, then members.
   rpc ListMembers (GroupIdRequest) returns (MemberList);
@@ -31,7 +35,7 @@ service Groups {
   rpc LeaveGroup (GroupIdRequest) returns (google.protobuf.Empty);
   // DELETE /groups/{group_id}/members/{player_id}. Owner removes anyone; admins remove members only.
   rpc RemoveMember (MemberRequest) returns (google.protobuf.Empty);
-  // PUT /groups/{group_id}/members/{player_id}/role. Owner only; role is Admin or Member.
+  // PUT /groups/{group_id}/members/{player_id}/role. Owner only; role is any role IGroupPolicy allows except the owner role (exact case; GetRoles).
   rpc SetMemberRole (SetMemberRoleRequest) returns (google.protobuf.Empty);
   // POST /groups/{group_id}/transfer. Owner only; the old owner becomes an admin.
   rpc TransferOwnership (MemberRequest) returns (google.protobuf.Empty);
@@ -98,6 +102,24 @@ message GroupInfo {
   int64 created_at = 8;
   // The caller's role; only set by ListMyGroups.
   optional string my_role = 9;
+  // The group's chat room (created with the group).
+  string chat_room_id = 10;
+}
+
+message GetRolesRequest {}
+
+message RolesReply {
+  repeated string roles = 1;
+  string owner_role = 2;
+  string admin_role = 3;
+  // Given to new members (invitations without a role, accepted join requests).
+  string member_role = 4;
+}
+
+message GetActionsRequest {}
+
+message ActionsReply {
+  repeated string actions = 1;
 }
 
 message GroupList {
@@ -107,7 +129,7 @@ message GroupList {
 message MemberInfo {
   string player_id = 1;
   string name = 2;
-  // Owner, Admin or Member.
+  // One of GetRoles().roles (Owner, Admin or Member by default).
   string role = 3;
   int64 joined_at = 4;
 }
@@ -124,14 +146,14 @@ message MemberRequest {
 message SetMemberRoleRequest {
   string group_id = 1;
   string player_id = 2;
-  // Admin or Member.
+  // A role IGroupPolicy allows, exact case (Admin or Member by default).
   string role = 3;
 }
 
 message InviteRequest {
   string group_id = 1;
   string invitee_id = 2;
-  // Admin or Member (default Member).
+  // A role IGroupPolicy allows, exact case (Admin or Member by default); unset means the member role.
   optional string role = 3;
   // At most 200 characters.
   optional string message = 4;

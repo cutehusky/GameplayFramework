@@ -1,4 +1,5 @@
 ﻿using System.ComponentModel.DataAnnotations;
+using Service.ChatModule.Models;
 using Service.PlayerModule.Models;
 
 namespace Service.SocialModule.Models;
@@ -6,9 +7,9 @@ namespace Service.SocialModule.Models;
 public class Group
 {
     public Guid Id { get; set; }
-    [MaxLength(GroupLimits.NameMaxLength)]
+    [MaxLength(GroupModelLimits.NameMaxLength)]
     public required string Name { get; set; }
-    [MaxLength(GroupLimits.DescriptionMaxLength)]
+    [MaxLength(GroupModelLimits.DescriptionMaxLength)]
     public required string Description { get; set; }
 
     public required Guid OwnerId { get; set; }
@@ -17,6 +18,9 @@ public class Group
     public required DateTime CreatedAt { get; set; }
 
     public List<GroupMember> Members { get; set; } = [];
+    
+    public required Guid ChatRoomId { get; set; }
+    public ChatRoom ChatRoom { get; set; } = null!;
 }
 
 public class GroupMember
@@ -27,9 +31,9 @@ public class GroupMember
     public required Guid PlayerId { get; set; }
     public Player Player { get; set; } = null!;
 
-    // One of GroupRoles. The owner's row is GroupRoles.Owner and matches Group.OwnerId.
-    [MaxLength(16)]
-    public required string Role { get; set; } = GroupRoles.Member;
+    // One of IGroupPolicy.GetAllMemberRoles(). The owner's row is IGroupPolicy.OwnerRole and matches Group.OwnerId.
+    [MaxLength(GroupModelLimits.MemberRoleMaxLength)]
+    public required string Role { get; set; }
     public required DateTime JoinedAt { get; set; }
 }
 
@@ -43,10 +47,10 @@ public class GroupInvitation
     public required Guid InviterId { get; set; }
     public Player Inviter { get; set; } = null!;
 
-    // The role the invitee gets on accepting: Member, or Admin when the owner invited.
-    [MaxLength(16)]
-    public string Role { get; set; } = GroupRoles.Member;
-    [MaxLength(GroupLimits.MessageMaxLength)]
+    // The role the invitee gets on accepting (IGroupPolicy.MemberRole unless another role was asked for).
+    [MaxLength(GroupModelLimits.MemberRoleMaxLength)]
+    public required string Role { get; set; }
+    [MaxLength(GroupModelLimits.MessageMaxLength)]
     public required string Message { get; set; } = string.Empty;
 
     public required Guid InviteeId { get; set; }
@@ -65,7 +69,7 @@ public class GroupJoinRequest
     public required Guid GroupId { get; set; }
     public Group Group { get; set; } = null!;
 
-    [MaxLength(GroupLimits.MessageMaxLength)]
+    [MaxLength(GroupModelLimits.MessageMaxLength)]
     public required string Message { get; set; } = string.Empty;
 
     public required Guid RequesterId { get; set; }
@@ -75,20 +79,4 @@ public class GroupJoinRequest
     public DateTime? AcceptedAt { get; set; }
     public DateTime? RejectedAt { get; set; }
     public DateTime? CancelledAt { get; set; }
-}
-
-public static class GroupRoles
-{
-    public const string Owner = "Owner";
-    public const string Admin = "Admin";
-    public const string Member = "Member";
-}
-
-public static class GroupLimits
-{
-    public const int NameMinLength = 3;
-    public const int NameMaxLength = 32;
-    public const int DescriptionMaxLength = 500;
-    public const int MessageMaxLength = 200;
-    public const int SearchPageSize = 20;
 }

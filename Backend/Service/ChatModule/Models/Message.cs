@@ -15,6 +15,6 @@ public class Message
     public required Player Receiver { get; set; }
     
     
-    public Guid RoomId { get; set; }
-    public required ChatRoom Room { get; set; }
+    public Guid? RoomId { get; set; }
+    public ChatRoom? Room { get; set; }
 }

@@ -250,6 +250,8 @@ namespace Frameworks.Scripts.Core.Auth.Services
                 throw new InvalidOperationException("The backend returned an incomplete player profile.");
             session.PlayerId = profile.id;
             session.Name = profile.name;
+            session.AvatarId = profile.avatarId;
+            session.BackgroundId = profile.backgroundId;
         }
 
         public async UniTask<TokenResponse> RestoreSession(
@@ -282,6 +284,8 @@ namespace Frameworks.Scripts.Core.Auth.Services
         {
             public string id;
             public string name;
+            public string avatarId;
+            public string backgroundId;
         }
 
         public void Logout()

@@ -1,9 +1,11 @@
 ﻿using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using Service.ChatModule.Models;
 using Service.PlayerModule.Models;
 using Service.PlayerModule.Repositories;
 using Service.Shared;
 using Service.SocialModule.Models;
+using Service.SocialModule.Policies;
 
 namespace Service.SocialModule.Services;
 
@@ -18,17 +20,23 @@ namespace Service.SocialModule.Services;
 // A group has exactly one Owner row: the filtered unique index on (GroupId, Role) enforces it.
 public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupPolicy policy)
 {
-    public class GroupException(int statusCode, string message) : ServiceException(statusCode, message);
 
     // ---- Groups ----
 
     public int MaxMembersPerGroup => policy.MaxMembersPerGroup;
 
+    // From IGroupPolicy, for clients (GET /groups/roles, GET /groups/actions).
+    public string OwnerRole => policy.OwnerRole;
+    public string AdminRole => policy.AdminRole;
+    public string MemberRole => policy.MemberRole;
+    public IReadOnlyList<string> GetAllMemberRoles() => policy.GetAllMemberRoles();
+    public IReadOnlyList<string> GetAllActions() => policy.GetAllActions();
+
     // Returns the new group's ID.
     public async Task<Guid> CreateGroupAsync(Guid playerId, string name, string? description, CancellationToken token)
     {
         name = ValidateName(name);
-        description = NormalizeText(description, GroupLimits.DescriptionMaxLength, "description");
+        description = ValidateDescription(description);
 
         // No group lock exists yet; the player lock alone guards the creator's group count.
         await using var transaction = await db.Database.BeginTransactionAsync(token);
@@ -36,6 +44,11 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         await policy.CheckCreateGroupAsync(playerId, token);
 
         var now = DateTime.UtcNow;
+        var chatRoom = new ChatRoom
+        {
+            Id = Guid.CreateVersion7(),
+            Name = $"Group chat {name}",
+        };
         var group = new Group
         {
             Id = Guid.CreateVersion7(),
@@ -43,12 +56,15 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             Description = description,
             OwnerId = playerId,
             CreatedAt = now,
+            ChatRoomId = chatRoom.Id,
+            // Inserted together with the group.
+            ChatRoom = chatRoom,
         };
         group.Members.Add(new GroupMember
         {
             GroupId = group.Id,
             PlayerId = playerId,
-            Role = GroupRoles.Owner,
+            Role = policy.OwnerRole,
             JoinedAt = now,
         });
         db.Groups.Add(group);
@@ -80,7 +96,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         }
         var rows = await groups
             .OrderBy(g => g.Name)
-            .Take(GroupLimits.SearchPageSize)
+            .Take(GroupModelLimits.SearchPageSize)
             .Select(g => new { Group = g, g.Owner, Count = g.Members.Count })
             .ToListAsync(token);
         return rows.Select(r => { r.Group.Owner = r.Owner; return (r.Group, r.Count); }).ToList();
@@ -104,9 +120,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         if (name is null && description is null)
             throw new GroupException(400, "Nothing to update.");
         var newName = name is null ? null : ValidateName(name);
-        var newDescription = description is null
-            ? null
-            : NormalizeText(description, GroupLimits.DescriptionMaxLength, "description");
+        var newDescription = description is null ? null : ValidateDescription(description);
 
         await InGroupTransactionAsync(groupId, async () =>
         {
@@ -136,12 +150,16 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     {
         if (!await db.Groups.AnyAsync(g => g.Id == groupId, token))
             throw new GroupException(404, "Group not found.");
-        return await db.GroupMembers.AsNoTracking()
+        var members = await db.GroupMembers.AsNoTracking()
             .Include(m => m.Player)
             .Where(m => m.GroupId == groupId)
-            .OrderBy(m => m.Role == GroupRoles.Owner ? 0 : m.Role == GroupRoles.Admin ? 1 : 2)
-            .ThenBy(m => m.JoinedAt)
             .ToListAsync(token);
+        // Highest role first (IGroupPolicy.GetAllMemberRoles order; unknown roles last), then by join time.
+        var roles = policy.GetAllMemberRoles().ToList();
+        return members
+            .OrderBy(m => roles.IndexOf(m.Role) is var rank and >= 0 ? rank : int.MaxValue)
+            .ThenBy(m => m.JoinedAt)
+            .ToList();
     }
 
     // The owner must transfer ownership or delete the group instead.
@@ -151,7 +169,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         {
             var member = await FindMemberAsync(groupId, playerId, token)
                 ?? throw new GroupException(404, "You are not a member of this group.");
-            if (member.Role == GroupRoles.Owner)
+            if (member.Role == policy.OwnerRole)
                 throw new GroupException(409, "The owner can't leave. Transfer ownership or delete the group.");
             db.GroupMembers.Remove(member);
         }, token);
@@ -167,8 +185,8 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             var actor = await GetActorAsync(groupId, playerId, token);
             var member = await FindMemberAsync(groupId, memberId, token)
                 ?? throw new GroupException(404, "That player is not a member of this group.");
-            var action = member.Role == GroupRoles.Admin ? GroupAction.RemoveAdmin : GroupAction.RemoveMember;
-            if (member.Role == GroupRoles.Owner || !policy.Allow(actor.Role, actor.Player, action))
+            var action = member.Role == policy.AdminRole ? GroupAction.RemoveAdmin : GroupAction.RemoveMember;
+            if (member.Role == policy.OwnerRole || !policy.AllowAction(actor.Role, actor.Player, action))
                 throw new GroupException(403, "You can't remove this member.");
             db.GroupMembers.Remove(member);
         }, token);
@@ -177,13 +195,13 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     // Owner only: makes a member an Admin or a Member.
     public async Task SetMemberRoleAsync(Guid playerId, Guid groupId, Guid memberId, string role, CancellationToken token)
     {
-        role = ParseAssignableRole(role);
+        role = ValidateAssignableRole(groupId, playerId, role);
         await InGroupTransactionAsync(groupId, async () =>
         {
             await RequireAllowedAsync(groupId, playerId, GroupAction.SetMemberRole, "You can't change roles in this group.", token);
             var member = await FindMemberAsync(groupId, memberId, token)
                 ?? throw new GroupException(404, "That player is not a member of this group.");
-            if (member.Role == GroupRoles.Owner)
+            if (member.Role == policy.OwnerRole)
                 throw new GroupException(409, "Transfer ownership to change the owner's role.");
             member.Role = role;
         }, token);
@@ -199,17 +217,17 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             await RequireAllowedAsync(groupId, playerId, GroupAction.TransferOwnership, "You can't transfer ownership.", token);
             var owner = await FindMemberAsync(groupId, playerId, token);
             // Ownership can only move from the owner, whatever the policy allows.
-            if (owner?.Role != GroupRoles.Owner)
+            if (owner?.Role != policy.OwnerRole)
                 throw new GroupException(403, "Only the owner can transfer ownership.");
             var target = await FindMemberAsync(groupId, newOwnerId, token)
                 ?? throw new GroupException(404, "That player is not a member of this group.");
             // The unique index allows one Owner row per group and is checked per statement, so the old owner
             // must be demoted and saved before the new owner is promoted.
-            owner.Role = GroupRoles.Admin;
+            owner.Role = policy.AdminRole;
             await db.SaveChangesAsync(token);
             var group = await db.Groups.FirstAsync(g => g.Id == groupId, token);
             group.OwnerId = newOwnerId;
-            target.Role = GroupRoles.Owner;
+            target.Role = policy.OwnerRole;
         }, token);
     }
 
@@ -222,15 +240,15 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     {
         if (playerId == inviteeId)
             throw new GroupException(400, "You can't invite yourself.");
-        var inviteRole = string.IsNullOrWhiteSpace(role) ? GroupRoles.Member : ParseAssignableRole(role);
-        message = NormalizeText(message, GroupLimits.MessageMaxLength, "message");
+        var inviteRole = string.IsNullOrWhiteSpace(role) ? policy.MemberRole : ValidateAssignableRole(groupId, playerId, role);
+        message = NormalizeText(message, GroupModelLimits.MessageMaxLength, "message");
 
         var invitationId = Guid.CreateVersion7();
         await InGroupTransactionAsync(groupId, async () =>
         {
             await RequireAllowedAsync(groupId, playerId,
-                inviteRole == GroupRoles.Admin ? GroupAction.InviteAdmin : GroupAction.Invite,
-                inviteRole == GroupRoles.Admin ? "You can't invite admins." : "You can't invite players to this group.",
+                inviteRole == policy.AdminRole ? GroupAction.InviteAdmin : GroupAction.Invite,
+                inviteRole == policy.AdminRole ? "You can't invite admins." : "You can't invite players to this group.",
                 token);
             await LockPlayerAsync(inviteeId, token);
             if (await playerRepo.FindActiveByIdWithReadLockAsync(inviteeId, token) is null)
@@ -316,7 +334,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             if (invitation.InviterId != playerId)
             {
                 var actor = await FindActorAsync(groupId, playerId, token);
-                if (actor is null || !policy.Allow(actor.Value.Role, actor.Value.Player, GroupAction.CancelInvitation))
+                if (actor is null || !policy.AllowAction(actor.Value.Role, actor.Value.Player, GroupAction.CancelInvitation))
                     throw new GroupException(404, "Invitation not found.");
             }
             invitation.CancelledAt = DateTime.UtcNow;
@@ -329,7 +347,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     public async Task<Guid> RequestToJoinAsync(Guid playerId, Guid groupId, string? message,
         CancellationToken token)
     {
-        message = NormalizeText(message, GroupLimits.MessageMaxLength, "message");
+        message = NormalizeText(message, GroupModelLimits.MessageMaxLength, "message");
         var requestId = Guid.CreateVersion7();
         await InGroupTransactionAsync(groupId, async () =>
         {
@@ -390,7 +408,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
                 throw new GroupException(409, "That player is banned.");
             await policy.CheckJoinAsync(groupId, request.RequesterId, token);
             request.AcceptedAt = DateTime.UtcNow;
-            await AddMemberAsync(groupId, request.RequesterId, GroupRoles.Member, token);
+            await AddMemberAsync(groupId, request.RequesterId, policy.MemberRole, token);
         }, token);
     }
 
@@ -459,11 +477,11 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         db.GroupMembers.FirstOrDefaultAsync(m => m.GroupId == groupId && m.PlayerId == playerId, token);
 
     // Throws 404 if the caller is not a member (don't reveal more), 403 if IGroupPolicy.Allow refuses.
-    private async Task RequireAllowedAsync(Guid groupId, Guid playerId, GroupAction action, string deniedMessage,
+    private async Task RequireAllowedAsync(Guid groupId, Guid playerId, string action, string deniedMessage,
         CancellationToken token)
     {
         var actor = await GetActorAsync(groupId, playerId, token);
-        if (!policy.Allow(actor.Role, actor.Player, action))
+        if (!policy.AllowAction(actor.Role, actor.Player, action))
             throw new GroupException(403, deniedMessage);
     }
 
@@ -543,13 +561,27 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         .Include(r => r.Group)
         .Include(r => r.Requester);
 
-    private static string ValidateName(string? name)
+    // Trimmed, then checked by IGroupPolicy.ValidateName; the column size stays a hard cap.
+    private string ValidateName(string? name)
     {
         name = name?.Trim() ?? string.Empty;
-        if (name.Length is < GroupLimits.NameMinLength or > GroupLimits.NameMaxLength)
-            throw new GroupException(400,
-                $"The group name must be {GroupLimits.NameMinLength}-{GroupLimits.NameMaxLength} characters.");
+        if (!policy.ValidateName(name, out var error))
+            throw new GroupException(400, error ?? "This group name is not allowed.");
+        if (name.Length is 0 or > GroupModelLimits.NameMaxLength)
+            throw new GroupException(400, $"The group name must be 1-{GroupModelLimits.NameMaxLength} characters.");
         return name;
+    }
+
+    // Trimmed (null becomes empty), then checked by IGroupPolicy.ValidateDescription.
+    private string ValidateDescription(string? description)
+    {
+        description = description?.Trim() ?? string.Empty;
+        if (!policy.ValidateDescription(description, out var error))
+            throw new GroupException(400, error ?? "This description is not allowed.");
+        if (description.Length > GroupModelLimits.DescriptionMaxLength)
+            throw new GroupException(400,
+                $"The description must be at most {GroupModelLimits.DescriptionMaxLength} characters.");
+        return description;
     }
 
     // Trimmed; null becomes empty. Longer than maxLength is a 400.
@@ -561,13 +593,19 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         return text;
     }
 
-    // Roles that can be given to a member: Admin or Member (case-insensitive).
-    private static string ParseAssignableRole(string? role) => role?.Trim().ToLowerInvariant() switch
+    // IGroupPolicy.OwnerRole is never assignable here: ownership only moves through TransferOwnershipAsync.
+    // Every other role is IGroupPolicy.ValidateAssignableRole's decision (case-sensitive, stored as is);
+    // the column size stays a hard cap.
+    // playerId: the member changing the role or sending the invitation.
+    private string ValidateAssignableRole(Guid groupId, Guid playerId, string? role)
     {
-        "admin" => GroupRoles.Admin,
-        "member" => GroupRoles.Member,
-        // Owner is never assignable: ownership only moves through TransferOwnershipAsync.
-        "owner" => throw new GroupException(400, "The owner role can't be assigned. Transfer ownership instead."),
-        _ => throw new GroupException(400, "role must be Admin or Member.")
-    };
+        role = role?.Trim() ?? string.Empty;
+        if (role == policy.OwnerRole)
+            throw new GroupException(400, "The owner role can't be assigned. Transfer ownership instead.");
+        if (!policy.ValidateAssignableRole(groupId, playerId, role, out var error))
+            throw new GroupException(400, error ?? "This role can't be assigned.");
+        if (role.Length is 0 or > GroupModelLimits.MemberRoleMaxLength)
+            throw new GroupException(400, "This role can't be assigned.");
+        return role;
+    }
 }

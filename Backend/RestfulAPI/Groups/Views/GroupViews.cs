@@ -6,6 +6,7 @@ namespace RestfulAPI.Groups.Views;
 // Response shapes of the group endpoints. Timestamps are Unix milliseconds.
 
 // MyRole is the caller's role (Owner, Admin, Member) when listing the caller's own groups, otherwise null.
+// ChatRoomId is the group's chat room (created with the group).
 public sealed record GroupView(
     Guid Id,
     string Name,
@@ -15,7 +16,15 @@ public sealed record GroupView(
     int MemberCount,
     int MaxMembers,
     long CreatedAt,
-    string? MyRole);
+    string? MyRole,
+    Guid ChatRoomId);
+
+// Roles: every role a member can have, highest first (IGroupPolicy.GetAllMemberRoles).
+// MemberRole is what new members get; AdminRole is what TransferOwnership leaves the old owner with.
+public sealed record GroupRolesView(IReadOnlyList<string> Roles, string OwnerRole, string AdminRole, string MemberRole);
+
+// Every action IGroupPolicy.AllowAction knows (IGroupPolicy.GetAllActions).
+public sealed record GroupActionsView(IReadOnlyList<string> Actions);
 
 public sealed record GroupMemberView(Guid PlayerId, string Name, string Role, long JoinedAt);
 
@@ -48,7 +57,7 @@ internal static class GroupViews
     // maxMembers: IGroupPolicy.MaxMembersPerGroup (GroupService.MaxMembersPerGroup).
     public static GroupView ToView(this Group group, int memberCount, int maxMembers, string? myRole = null) => new(
         group.Id, group.Name, group.Description, group.OwnerId, group.Owner.Name, memberCount,
-        maxMembers, UnixMs(group.CreatedAt), myRole);
+        maxMembers, UnixMs(group.CreatedAt), myRole, group.ChatRoomId);
 
     public static GroupMemberView ToView(this GroupMember member) =>
         new(member.PlayerId, member.Player.Name, member.Role, UnixMs(member.JoinedAt));

@@ -573,6 +573,62 @@ MonoBehaviour:
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
     prefab: {fileID: 0}
+  - key: HomePage
+    address:
+      m_AssetGUID: 
+      m_SubObjectName: 
+      m_SubObjectType: 
+      m_SubObjectGUID: 
+      m_EditorAssetChanged: 0
+    prefab: {fileID: 7526477345277555062, guid: e526ae8eb14ff734481b3ddb44601f71, type: 3}
+  - key: FriendsPage
+    address:
+      m_AssetGUID: 
+      m_SubObjectName: 
+      m_SubObjectType: 
+      m_SubObjectGUID: 
+      m_EditorAssetChanged: 0
+    prefab: {fileID: 6231331697019406801, guid: 2243f9ed90b9e9e4b8b6e0b5f3c6c6e3, type: 3}
+  - key: FriendRequestsPage
+    address:
+      m_AssetGUID: 
+      m_SubObjectName: 
+      m_SubObjectType: 
+      m_SubObjectGUID: 
+      m_EditorAssetChanged: 0
+    prefab: {fileID: 750914591813657334, guid: 915124441a1304c4fbc4e832f2bb2436, type: 3}
+  - key: GroupsPage
+    address:
+      m_AssetGUID: 
+      m_SubObjectName: 
+      m_SubObjectType: 
+      m_SubObjectGUID: 
+      m_EditorAssetChanged: 0
+    prefab: {fileID: 2864398851000205170, guid: 2529af2120c2ae14a81eebfbfe781c93, type: 3}
+  - key: GroupDetailPage
+    address:
+      m_AssetGUID: 
+      m_SubObjectName: 
+      m_SubObjectType: 
+      m_SubObjectGUID: 
+      m_EditorAssetChanged: 0
+    prefab: {fileID: 2743889350338270141, guid: 6412d390fb9d1c048a2ae0a61954a09f, type: 3}
+  - key: GroupInboxPage
+    address:
+      m_AssetGUID: 
+      m_SubObjectName: 
+      m_SubObjectType: 
+      m_SubObjectGUID: 
+      m_EditorAssetChanged: 0
+    prefab: {fileID: 5005742897034688486, guid: 25c3892e00ffab045ae5727d9c3a2cc9, type: 3}
+  - key: PlayerProfilePage
+    address:
+      m_AssetGUID: 
+      m_SubObjectName: 
+      m_SubObjectType: 
+      m_SubObjectGUID: 
+      m_EditorAssetChanged: 0
+    prefab: {fileID: 7464172833401026645, guid: 9332b5609206656408aabc34af051a77, type: 3}
   canvas: {fileID: 1101688449}
   eventSystem: {fileID: 1872934502}
 --- !u!4 &1183042740
