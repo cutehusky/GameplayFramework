@@ -1,3 +1,4 @@
+using Service;
 using Service.MatchmakingModule.Services;
 
 namespace CronWorker;
@@ -6,6 +7,7 @@ internal sealed class MatchStartWorker(
     IMatchmakingStore tickets,
     IServiceScopeFactory scopes,
     MatchmakingServiceOptions options,
+    TimeoutOptions timeouts,
     ILogger<MatchStartWorker> logger) : BackgroundService
 {
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
@@ -30,7 +32,7 @@ internal sealed class MatchStartWorker(
         string queue,
         CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(options.ScanIntervalSeconds));
+        using var timer = new PeriodicTimer(timeouts.ScanIntervalFor(TimeoutOptions.MatchStartWorker));
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             IReadOnlyList<Guid> matches;

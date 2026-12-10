@@ -1,13 +1,14 @@
+using Service;
 using Service.MatchmakingModule.Services;
 
 namespace CronWorker;
 
-internal sealed class MatchmakingScanner(MatchmakingService matchmaking, MatchmakingServiceOptions options)
+internal sealed class MatchmakingScanner(MatchmakingService matchmaking, TimeoutOptions timeouts)
     : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(options.ScanIntervalSeconds));
+        using var timer = new PeriodicTimer(timeouts.ScanIntervalFor(TimeoutOptions.MatchmakingWorker));
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             await matchmaking.ScanConfirmationDeadlinesAsync(stoppingToken);

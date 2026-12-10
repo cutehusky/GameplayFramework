@@ -99,6 +99,7 @@ namespace Frameworks.Scripts.Core.Networks
                 var serverInfo = await MatchmakingService.TryRejoinSavedMatchAsync(destroyCancellationToken);
                 if (serverInfo is not { } server)
                     return false;
+                await ClientManagement.WaitForNetworkShutdownAsync(destroyCancellationToken);
                 ClientManagement.Instance.ConnectToServer(server, requireApproval: true);
                 RejoinedSavedMatch?.Invoke(server);
                 return true;
@@ -122,6 +123,7 @@ namespace Frameworks.Scripts.Core.Networks
         public async UniTask RejoinDedicatedServer()
         {
             var serverInfo = await MatchmakingService.RejoinAsync(destroyCancellationToken);
+            await ClientManagement.WaitForNetworkShutdownAsync(destroyCancellationToken);
             ClientManagement.Instance.ConnectToServer(serverInfo, requireApproval: true);
         }
     }

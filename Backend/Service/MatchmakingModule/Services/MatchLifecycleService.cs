@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using Service.GameServerModule.Models;
 using Service.GameServerModule.Services;
@@ -11,8 +12,16 @@ public sealed class MatchLifecycleService(
     AppDbContext db,
     GameServerManager servers,
     IMatchmakingStore tickets,
-    IMatchStart matchStart)
+    IMatchStart matchStart,
+    GameServerHeartbeatStore heartbeats,
+    TimeoutOptions timeouts,
+    MatchmakingServiceOptions matchmakingOptions,
+    ILogger<MatchLifecycleService> logger)
 {
+    private const string CompleteTimeout = "complete timeout";
+    private const string MaxLifetimeExceeded = "max lifetime exceeded";
+    private const string HeartbeatLost = "game server heartbeat lost";
+    private const string ServerStopped = "game server stopped";
     private const string InsufficientPlayers = "insufficient players";
     private const string NotJoined = "not joined game server";
     private const string MatchCanceled = "match canceled";
@@ -217,6 +226,132 @@ public sealed class MatchLifecycleService(
             await servers.ScheduleRemoveServerAsync(match.Server.ServerId, "match completed", cancellationToken);
     }
 
+    /// <summary>
+    /// Force-cancels in-progress matches that no longer have a live game server, releasing the players'
+    /// active membership: the server is no longer Running (removed by cleanup, the orphan scan or by hand),
+    /// is past its maximum lifetime, or stopped sending heartbeats (crashed or killed without calling /cancel).
+    /// Independent of the server cleanup worker: whichever runs first, the match is cancelled.
+    /// </summary>
+    public async Task<int> CancelMatchesOfLostServersAsync(CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        var maxAgeCutoff = now - timeouts.ServerMaxLifetime;
+        // A new server may not have sent its first heartbeat yet.
+        var heartbeatCutoff = now - timeouts.HeartbeatStartupGrace;
+        var candidates = await db.Matches.AsNoTracking()
+            .Where(match => match.Status == MatchStatus.InProgress)
+            .Select(match => new
+            {
+                match.MatchId,
+                ServerId = match.Server == null ? (Guid?)null : match.Server.ServerId,
+                Running = match.Server != null && match.Server.Status == GameServerStatus.Running,
+                AllocatedAt = match.Server == null ? null : match.Server.AllocatedAt
+            })
+            .ToListAsync(cancellationToken);
+
+        var cancelled = 0;
+        foreach (var candidate in candidates)
+        {
+            string reason;
+            if (!candidate.Running)
+                reason = ServerStopped;
+            else if (candidate.AllocatedAt < maxAgeCutoff)
+                reason = MaxLifetimeExceeded;
+            else if (candidate.AllocatedAt < heartbeatCutoff &&
+                     await heartbeats.IsHeartbeatLostAsync(candidate.ServerId!.Value, cancellationToken))
+                reason = HeartbeatLost;
+            else
+                continue;
+
+            // Re-check under the lock that the server is still in the state that was judged lost.
+            if (!await ForceCancelInProgressAsync(candidate.MatchId, reason,
+                    locked => (locked.Server is { Status: GameServerStatus.Running } server &&
+                               server.ServerId == candidate.ServerId) == candidate.Running,
+                    cancellationToken))
+                continue;
+            cancelled++;
+
+            // A silent or aged-out server is not going to exit cleanly, so skip the dispose grace period and
+            // remove it now (outside the match lock and transaction). On failure it stays Disposing and the
+            // ServerCleanup worker removes it after ServerDisposeTimeoutMinutes.
+            if (candidate.Running)
+            {
+                try
+                {
+                    await servers.ForceRemoveServerAsync(candidate.ServerId!.Value, cancellationToken);
+                }
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    logger.LogWarning(exception, "Could not remove lost game server {ServerId}; cleanup will retry",
+                        candidate.ServerId);
+                }
+            }
+        }
+        return cancelled;
+    }
+
+    /// <summary>
+    /// Force-cancels in-progress matches whose CompleteDeadlineAt has passed without the server reporting
+    /// completion ("complete timeout"). Players move to Leave and the server is scheduled for removal.
+    /// </summary>
+    public async Task<int> CancelMatchesPastCompleteDeadlineAsync(int count, CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        var due = await db.Matches.AsNoTracking()
+            .Where(match => match.Status == MatchStatus.InProgress && match.CompleteDeadlineAt <= now)
+            .OrderBy(match => match.CompleteDeadlineAt)
+            .Select(match => match.MatchId)
+            .Take(count)
+            .ToListAsync(cancellationToken);
+
+        var cancelled = 0;
+        foreach (var matchId in due)
+        {
+            if (await ForceCancelInProgressAsync(matchId, CompleteTimeout,
+                    locked => locked.CompleteDeadlineAt <= DateTime.UtcNow, cancellationToken))
+                cancelled++;
+        }
+        return cancelled;
+    }
+
+    // Locks the match, re-checks that it is still InProgress and that stillApplies holds, then force-cancels it
+    // and syncs Redis. Returns false when the match is busy (retried next scan) or no longer qualifies.
+    private async Task<bool> ForceCancelInProgressAsync(Guid matchId, string reason, Func<Match, bool> stillApplies,
+        CancellationToken cancellationToken)
+    {
+        await using var matchLock = await tickets.TryLockMatchAsync(matchId, cancellationToken);
+        if (matchLock is null)
+            return false;
+        using var processing = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,
+            matchLock.HandleLostToken);
+        var token = processing.Token;
+        try
+        {
+            Match match;
+            await using (var transaction = await db.Database.BeginTransactionAsync(token))
+            {
+                var matches = await db.Matches
+                    .FromSqlInterpolated($"""SELECT * FROM "Matches" WHERE "MatchId" = {matchId} FOR UPDATE""")
+                    .ToListAsync(token);
+                if (matches.SingleOrDefault() is not { Status: MatchStatus.InProgress } locked)
+                    return false;
+                await db.Entry(locked).Reference(value => value.Server).LoadAsync(token);
+                if (!stillApplies(locked))
+                    return false;
+                await ForceCancelMatchAsync(locked, reason, token);
+                await db.SaveChangesAsync(token);
+                await transaction.CommitAsync(token);
+                match = locked;
+            }
+            await tickets.SyncStaleMatchAsync(match, token);
+            return true;
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
+        }
+    }
+
     private async Task ForceCancelMatchAsync(Match match, string reason, CancellationToken cancellationToken)
     {
         // A retry after a committed cancel is a no-op; a completed match keeps its results.
@@ -235,7 +370,12 @@ public sealed class MatchLifecycleService(
     {
         var canContinue = matchStart.Decision(match, joined);
         if (canContinue)
-            match.Start(now);
+        {
+            var maxDuration = matchmakingOptions.Queues.TryGetValue(match.QueueId, out var rules)
+                ? rules.MaxMatchDurationSeconds
+                : 0;
+            match.Start(now, maxDuration > 0 ? now.AddSeconds(maxDuration) : null);
+        }
         else
             match.Cancel(now, InsufficientPlayers);
 

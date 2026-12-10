@@ -8,7 +8,7 @@ This document describes how matchmaking works as implemented. It covers the path
 | --- | --- | --- |
 | Unity client | `AuthService`, `BackendMatchmakingService`, `DedicatedServerClientManagement`, `ClientManagement` | Signs in, initializes the player profile, enqueues a ticket, polls and confirms, then connects with a connection token. |
 | REST API | `Backend/RestfulAPI` (`PlayerEndpoints`, `MatchmakingEndpoints`, `GameServerMatchEndpoints`) | Handles player requests (authenticated with a GoTrue JWT) and game-server callbacks (authenticated with a per-server bearer key). Serves the connection-token JWKS at `/.well-known/jwks.json`. |
-| Cron worker | `Backend/CronWorker` (`MatchmakingScanner`, `MatchStartWorker`, `GameServerCleanupWorker`) | Groups tickets, enforces deadlines, allocates servers, and cleans up containers. Each loop runs every `ScanIntervalSeconds`. |
+| Cron worker | `Backend/CronWorker` (`MatchmakingScanner`, `MatchStartWorker`, `MatchCleanupWorker`, `MatchCompleteDeadlineWorker`, `GameServerCleanupWorker`, `OrphanCleanupWorker`) | Groups tickets, enforces deadlines, allocates servers, ends matches whose server is lost, and cleans up containers. Each loop runs every `Timeouts:WorkerScanIntervalSeconds` unless overridden per worker. |
 | Redis | `RedisMatchmakingStore`, `GameServerHeartbeatStore`, `PlayerRepository` cache | Stores queues, tickets, the match view that players poll, deadline indexes, distributed locks, heartbeats, and the profile cache. |
 | PostgreSQL | `AppDbContext` (`Players`, `Matches`, `MatchingPlayer`, `GameServers`) | Becomes the source of truth for a match once every player has confirmed and the worker persists it. |
 | Docker | `DockerServerAllocator` | Runs one Unity dedicated-server container per match. |
@@ -173,16 +173,16 @@ Once validated, it fetches the JWKS, starts the Netcode server on port 7777, wri
 
 ### 8. Connection token and join
 
-For a confirmed ticket, polling returns a `connectToken` while the Redis match is `Starting` and before the join deadline, and again while it is `InProgress` (for late join; the token then expires after `LifetimeSeconds` only). This is an RS256 JWT signed by `JwkService` with these claims:
+For a confirmed ticket, polling returns a `connectToken` while the Redis match is `Starting` and before the join deadline, and again while it is `InProgress` (for late join; the token then expires after `Timeouts:ConnectionTokenLifetimeSeconds` only). This is an RS256 JWT signed by `JwkService` with these claims:
 
 - `iss`/`aud`: from `ConnectionTokens`;
 - `sub`: `Player.Id`;
 - `match_id`;
 - `purpose`: `server_connect`;
 - `jti`;
-- `exp`: `min(now + LifetimeSeconds, joinDeadline)`.
+- `exp`: `min(now + ConnectionTokenLifetimeSeconds, joinDeadline)`.
 
-`LifetimeSeconds` must be between 1 and 120. Each poll mints a new token.
+`Timeouts:ConnectionTokenLifetimeSeconds` must be between 1 and 120. Each poll mints a new token.
 
 The client sends the token as Netcode connection data. The server's approval callback accepts the connection only if all of these checks pass:
 
@@ -266,8 +266,10 @@ Planned exits (after complete, after a `cancelled` finalize decision, and on fin
 | Confirm timeout | `confirm-deadlines` due | `Waiting` match and tickets become `cancel` with `confirm timeout`. |
 | Start timeout (Redis) | `starting-deadlines` due (holds every `Ready` and `Starting` match) | `MatchStartService.ProcessTimeoutAsync` runs under the lifecycle lock. The entry is removed only by the Redis sync after the timeout or a final state has been handled; an early return or failure leaves it for the next tick. A match with no PostgreSQL row is cancelled in Redis only. A persisted `Ready`/`Starting` match is cancelled in PostgreSQL (`start timeout`, pending/joined players become `Leave`), and its attached server is scheduled for removal in the same transaction (`start timeout`), then the state is mirrored to Redis. |
 | Start timeout (PostgreSQL) | `Ready`/`Starting` past `StartDeadlineAt` | Same handler; covers matches whose Redis deadline entry was lost. |
+| Complete deadline | `MatchCompleteDeadlineWorker` | Force-cancels `InProgress` matches whose `CompleteDeadlineAt` has passed without `/complete` (`complete timeout`): players move to `Leave`, Redis is synced, and the server is scheduled for removal. Processes up to `StartBatchSize` matches per tick, oldest deadline first. |
+| Lost servers | `MatchCleanupWorker` | Force-cancels every `InProgress` match whose server is not `Running` any more (`game server stopped`), is older than `ServerMaxLifetimeMinutes` (`max lifetime exceeded`), or has an expired heartbeat once past `HeartbeatStartupGraceSeconds` (`game server heartbeat lost`). Players move to `Leave` and Redis is synced. For `max lifetime exceeded` and `game server heartbeat lost`, the server is then removed right away (container, heartbeat keys, `Removed`) instead of waiting out `ServerDisposeTimeoutMinutes`, because it will not exit by itself; if that fails it stays `Disposing` and `ServerCleanup` retries later. It does not depend on the server cleanup running first. |
 | Server cleanup | `GameServerCleanupWorker` | Removes containers that have been `Disposing` for more than 10 minutes, `Running` for more than 3 hours, or `Pending` for more than 10 minutes. It also deletes their heartbeat keys and marks them `Removed`. |
-| Orphan containers | `GameServerCleanupWorker`, once a minute | `RemoveOrphanServersAsync` lists this deployment's labelled containers (`ListManagedServersAsync`) and removes any whose server ID has no row or a `Removed` row. These come from a container created after its row was removed (match lock lost during allocation) or from a crashed worker. `Pending` rows are skipped, because the row is inserted before the container is created. |
+| Orphan containers | `OrphanCleanupWorker`, every `OrphanScanIntervalSeconds` (60) | `RemoveOrphanServersAsync` lists this deployment's labelled containers (`ListManagedServersAsync`) and removes any whose server ID has no row or a `Removed` row. These come from a container created after its row was removed (match lock lost during allocation) or from a crashed worker. `Pending` rows are skipped, because the row is inserted before the container is created. |
 
 Completion, force cancel, an `insufficient players` finalize and a start timeout only schedule removal (`ScheduleRemoveServerAsync`: `Disposing`). The Unity process exits by itself, and the cleanup worker removes the container about 10 minutes later. To replace a server that never reached `Running`, the start worker uses `DetachServerAsync`: it removes the container immediately and clears that server's `MatchId`, so the replacement can take it (`GameServers.MatchId` is unique). `RemoveServerAsync` also removes immediately but keeps the `MatchId`.
 
@@ -279,7 +281,6 @@ Every removal records `GameServers.StopReason` (the first reason wins): `match c
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `ScanIntervalSeconds` | 5 | Tick for every cron loop. |
 | `ConfirmDeadlineBatchSize`, `StartBatchSize` | 100 | Batch size per tick. |
 | `Queues:{id}:GroupSize` | 4 | Tickets per match. |
 | `Queues:{id}:MinPlayersToStart` | 1 (2 in config) | Finalize needs **more than** `min(MinPlayersToStart, GroupSize)` joined players. |
@@ -288,9 +289,27 @@ Every removal records `GameServers.StopReason` (the first reason wins): `match c
 | `Queues:{id}:ConfirmationTimeoutSeconds` | 30 | Confirm window. |
 | `Queues:{id}:AllocationTimeoutSeconds` | 60 | Time from `Ready` to the start deadline; it bounds allocation, join, and finalize. |
 | `Queues:{id}:FinalizeGraceSeconds` | 15 | Reserved before the start deadline for finalization (capped at half the window). |
+| `Queues:{id}:MaxMatchDurationSeconds` | 0 = no limit (3600 in config) | Set at finalize as `CompleteDeadlineAt = StartedAt + this`. An `InProgress` match still running then is cancelled (`complete timeout`). Must be in the REST API's config, because finalize runs there. |
 | `Docker:Image`, `Network`, `BackendUrl`, `AllowHttp`, `AdvertisedAddress`, `BindAddress`, `Executable` | | Container settings; `AdvertisedAddress` is the IP sent to clients. |
 
-`ConnectionTokens:Issuer`, `Audience`, and `LifetimeSeconds` (1–120) must match between the REST API and the Unity server environment. The confirm step runs in the REST API, so `AllocationTimeoutSeconds` comes from the REST API's queue config.
+`Timeouts` section (REST API, cron worker and gRPC API; `TimeoutOptions`, validated at startup). Every timeout, TTL and interval that is not a per-queue rule lives here:
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `WorkerScanIntervalSeconds` | 5 | Default tick for every cron loop. |
+| `WorkerScanIntervalOverrides:{worker}` | (none) | Per-worker tick that replaces the default: `Matchmaking` (grouping, confirmation deadlines), `MatchStart` (start queue, start deadlines, persisted timeouts), `MatchCleanup` (in-progress matches whose server is lost), `CompleteDeadline` (in-progress matches past `CompleteDeadlineAt`), `ServerCleanup` (stale server rows), `OrphanCleanup` (containers without a live row; defaults to `OrphanScanIntervalSeconds` instead of the shared default). Unknown names fail startup. |
+| `OrphanScanIntervalSeconds` | 60 | Default tick of the `OrphanCleanup` worker (an `OrphanCleanup` override wins). |
+| `ServerMaxLifetimeMinutes` | 180 | A `Running` server older than this is stopped and its in-progress match cancelled (`max lifetime exceeded`); also the TTL of the server's Redis credential. |
+| `ServerAllocationTimeoutMinutes` | 10 | A `Pending` server older than this is removed (`allocation timeout`). |
+| `ServerDisposeTimeoutMinutes` | 10 | A `Disposing` server older than this is force-removed. |
+| `ServerReadyPollMilliseconds` | 500 | Delay between ready-file checks during allocation. |
+| `HeartbeatTtlSeconds` | 30 | Expiry of a server's heartbeat key; at least 10 (Unity sends one every 5 s). An expired key means the server is lost and its in-progress match is cancelled (`game server heartbeat lost`). |
+| `HeartbeatStartupGraceSeconds` | 60 | A server younger than this is not judged by its heartbeat. |
+| `QueueLockTimeoutSeconds` | 5 | Wait for the queue lock when a player cancels a ticket (503 after). |
+| `ConnectionTokenLifetimeSeconds` | 60 | Connection-token lifetime, 1–120. |
+| `PlayerProfileCacheTtlSeconds` | 300 | Redis cache lifetime of a player profile. |
+
+`ConnectionTokens:Issuer` and `Audience` must match between the REST API and the Unity server environment. The confirm step runs in the REST API, so `AllocationTimeoutSeconds` comes from the REST API's queue config.
 
 ## Endpoint reference
 

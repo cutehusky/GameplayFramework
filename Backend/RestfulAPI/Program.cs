@@ -17,6 +17,10 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails();
 builder.Services.AddSingleton<JwkService>();
+var timeoutOptions = builder.Configuration.GetSection(TimeoutOptions.SectionName).Get<TimeoutOptions>()
+    ?? new TimeoutOptions();
+timeoutOptions.Validate();
+builder.Services.AddSingleton(timeoutOptions);
 builder.Services.AddSingleton<ConnectionTokenService>();
 var matchmakingOptions = builder.Configuration.GetSection("Matchmaking").Get<MatchmakingServiceOptions>()
     ?? new MatchmakingServiceOptions();

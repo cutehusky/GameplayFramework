@@ -92,7 +92,7 @@ services:
       Matchmaking__Docker__BindAddress: "${GAME_SERVER_BIND_ADDRESS:-127.0.0.1}"
       ConnectionTokens__Issuer: gameplay-backend
       ConnectionTokens__Audience: unity-dedicated-server
-      ConnectionTokens__LifetimeSeconds: 60
+      Timeouts__ConnectionTokenLifetimeSeconds: 60
       Jwk__PrivateKey: "${Jwk__PrivateKey:-}"
     ports:
       - "127.0.0.1:7778:8080"
@@ -146,7 +146,7 @@ services:
       Kestrel__EndpointDefaults__Protocols: Http2
       ConnectionTokens__Issuer: gameplay-backend
       ConnectionTokens__Audience: unity-dedicated-server
-      ConnectionTokens__LifetimeSeconds: 60
+      Timeouts__ConnectionTokenLifetimeSeconds: 60
       Jwk__PrivateKey: "${Jwk__PrivateKey:-}"
     ports:
       - "127.0.0.1:7779:8080"

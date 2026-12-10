@@ -9,7 +9,8 @@ namespace Service.GameServerModule.Services;
 public sealed class GameServerManager(
     IServerAllocator allocator, 
     GameServerHeartbeatStore heartbeats,
-    AppDbContext db)
+    AppDbContext db,
+    TimeoutOptions timeouts)
 {
     private static string GenerateServerKey(Guid serverId)
     {
@@ -162,9 +163,6 @@ public sealed class GameServerManager(
     }
     
     
-    private const int MaxServerAgeHours = 3;
-    private const int MaxDisposingAgeMinutes = 10;
-    private const int MaxPendingAgeMinutes = 10;
     
     // Removes managed containers that no live server row owns: no row at all, or a Removed row.
     // These are left behind when a container is created after its row was removed (a lost match
@@ -201,7 +199,7 @@ public sealed class GameServerManager(
     public async Task CleanupStaleServersAsync(CancellationToken cancellationToken)
     {
         var staleServers = await db.GameServers
-            .Where(s => s.Status == GameServerStatus.Disposing && s.DisposedAt < DateTime.UtcNow.AddMinutes(-MaxDisposingAgeMinutes))
+            .Where(s => s.Status == GameServerStatus.Disposing && s.DisposedAt < DateTime.UtcNow - timeouts.ServerDisposeTimeout)
             .ToListAsync(cancellationToken);
         foreach (var server in staleServers)
         {
@@ -222,7 +220,7 @@ public sealed class GameServerManager(
 
         
         staleServers = await db.GameServers
-            .Where(s => s.Status == GameServerStatus.Running && s.AllocatedAt < DateTime.UtcNow.AddHours(-MaxServerAgeHours))
+            .Where(s => s.Status == GameServerStatus.Running && s.AllocatedAt < DateTime.UtcNow - timeouts.ServerMaxLifetime)
             .ToListAsync(cancellationToken);
         foreach (var server in staleServers)
         {
@@ -246,7 +244,7 @@ public sealed class GameServerManager(
         }
         
         staleServers = await db.GameServers
-            .Where(s => s.Status == GameServerStatus.Pending && s.InitializedAt < DateTime.UtcNow.AddMinutes(-MaxPendingAgeMinutes))
+            .Where(s => s.Status == GameServerStatus.Pending && s.InitializedAt < DateTime.UtcNow - timeouts.ServerAllocationTimeout)
             .ToListAsync(cancellationToken);
         foreach (var server in staleServers)
         {

@@ -6,6 +6,10 @@ var builder = WebApplication.CreateBuilder(args);
 // Add services to the container.
 builder.Services.AddGrpc();
 builder.Services.AddSingleton<JwkService>();
+var timeoutOptions = builder.Configuration.GetSection(TimeoutOptions.SectionName).Get<TimeoutOptions>()
+    ?? new TimeoutOptions();
+timeoutOptions.Validate();
+builder.Services.AddSingleton(timeoutOptions);
 builder.Services.AddSingleton<ConnectionTokenService>();
 
 var app = builder.Build();

@@ -6,7 +6,7 @@ using Service.GameServerModule.Models;
 
 namespace Service.GameServerModule.Services;
 
-public sealed class DockerServerAllocator(IConfiguration configuration) : IServerAllocator
+public sealed class DockerServerAllocator(IConfiguration configuration, TimeoutOptions timeouts) : IServerAllocator
 {
     private const string OwnerLabel = "io.gameplayframework.server";
     private const string ScopeLabel = "io.gameplayframework.scope";
@@ -71,7 +71,7 @@ public sealed class DockerServerAllocator(IConfiguration configuration) : IServe
             var ready = await DockerAsync(["exec", name, "test", "-f", ReadyFile], cancellationToken);
             if (ready.ExitCode == 0 && container.Port is { } port)
                 return new ServerInfo { ContainerId = container.Id, IpAddress = address, Port = port };
-            await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+            await Task.Delay(timeouts.ServerReadyPoll, cancellationToken);
         }
     }
 

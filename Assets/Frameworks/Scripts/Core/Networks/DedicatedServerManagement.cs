@@ -56,6 +56,11 @@ namespace Frameworks.Scripts.Core.Networks
         private readonly HashSet<ulong> _lateJoinClients = new();
         // Players whose leave report is still being sent; they cannot rejoin until it settles.
         private readonly HashSet<string> _leavesInFlight = new();
+        // How long an in-progress match may stay empty (no connected or approving players) before it completes,
+        // so a dropped player can rejoin or a missing one can still late-join.
+        public TimeSpan EmptyMatchGracePeriod { get; set; } = TimeSpan.FromSeconds(60);
+        private DateTimeOffset _completeWhenEmptyAt;
+        private bool _emptyWatchRunning;
 
         public Dictionary<string, ulong> PlayerIdToClientId { get; } = new();
         public Dictionary<ulong, string> ClientIdToPlayerId { get; } = new();
@@ -179,7 +184,7 @@ namespace Frameworks.Scripts.Core.Networks
                         {
                             foreach (var playerId in _departedPlayers.ToArray())
                                 ReportLeaveAsync(playerId, cancellationToken).Forget();
-                            if (PlayerIdToClientId.Count == 0) await CompleteMatchAsync();
+                            if (PlayerIdToClientId.Count == 0) CompleteWhenEmptyAsync(cancellationToken).Forget();
                         }
                         return;
                     }
@@ -312,7 +317,36 @@ namespace Frameworks.Scripts.Core.Networks
         {
             await ReportLeaveAsync(playerId, cancellationToken);
             if (!cancellationToken.IsCancellationRequested && PlayerIdToClientId.Count == 0)
-                await CompleteMatchAsync();
+                await CompleteWhenEmptyAsync(cancellationToken);
+        }
+
+        // Completes the match once it has stayed empty for EmptyMatchGracePeriod; any join in the meantime stops it.
+        private async UniTask CompleteWhenEmptyAsync(CancellationToken cancellationToken)
+        {
+            // Each new departure restarts the grace period.
+            _completeWhenEmptyAt = DateTimeOffset.UtcNow + EmptyMatchGracePeriod;
+            if (_emptyWatchRunning)
+                return;
+            _emptyWatchRunning = true;
+            try
+            {
+                while (_matchStarted && !_completing && !_cancelling && !_exitRequested)
+                {
+                    if (PlayerIdToClientId.Count > 0 || _approvedPlayers.Count > 0)
+                        return;
+                    if (DateTimeOffset.UtcNow >= _completeWhenEmptyAt)
+                    {
+                        await CompleteMatchAsync();
+                        return;
+                    }
+                    await UniTask.Delay(1000, ignoreTimeScale: true, cancellationToken: cancellationToken);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+            finally
+            {
+                _emptyWatchRunning = false;
+            }
         }
 
         private async UniTask HeartbeatAsync(CancellationToken cancellationToken)

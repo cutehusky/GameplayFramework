@@ -18,6 +18,9 @@ public class QueueRules
     public int AllocationTimeoutSeconds { get; set; } = 60;
     public int FinalizeGraceSeconds { get; set; } = 15;
     public int MinPlayersToStart { get; set; } = 1;
+    // Longest a match may stay InProgress before it is cancelled ("complete timeout"); 0 = no limit
+    // (the server's maximum lifetime still applies).
+    public int MaxMatchDurationSeconds { get; set; } = 0;
 
     public DateTimeOffset JoinDeadline(DateTimeOffset readyAt, DateTimeOffset finalizeDeadline)
     {
@@ -28,15 +31,12 @@ public class QueueRules
 
 public class MatchmakingServiceOptions
 {
-    public int ScanIntervalSeconds { get; set; } = 5;
     public int ConfirmDeadlineBatchSize { get; set; } = 100;
     public int StartBatchSize { get; set; } = 100;
     public Dictionary<string, QueueRules> Queues { get; set; } = new();
 
     public void Validate()
     {
-        if (ScanIntervalSeconds < 1)
-            throw new InvalidOperationException("Matchmaking scan interval must be positive.");
         if (ConfirmDeadlineBatchSize < 1)
             throw new InvalidOperationException("Matchmaking confirmation deadline batch size must be positive.");
         if (StartBatchSize < 1)
@@ -46,8 +46,9 @@ public class MatchmakingServiceOptions
         {
             if (rules.GroupSize < 1 || rules.ScanSize < rules.GroupSize
                 || rules.TicketTtlSeconds < 1 || rules.ConfirmationTimeoutSeconds < 1 || rules.AllocationTimeoutSeconds < 1
-                || rules.FinalizeGraceSeconds < 1 || rules.MinPlayersToStart < 1 || rules.MinPlayersToStart > rules.GroupSize)
-                throw new InvalidOperationException($"Invalid matchmaking rules for queue '{queue}'. Set positive lifetimes and 1 <= MinPlayersToStart <= GroupSize <= ScanSize.");
+                || rules.FinalizeGraceSeconds < 1 || rules.MinPlayersToStart < 1 || rules.MinPlayersToStart > rules.GroupSize
+                || rules.MaxMatchDurationSeconds < 0)
+                throw new InvalidOperationException($"Invalid matchmaking rules for queue '{queue}'. Set positive lifetimes, MaxMatchDurationSeconds >= 0 and 1 <= MinPlayersToStart <= GroupSize <= ScanSize.");
         }
     }
 }
@@ -57,6 +58,7 @@ public sealed class MatchmakingService(
     IQueueSelector queueSelector,
     IMatchmaking matchmaking,
     MatchmakingServiceOptions options,
+    TimeoutOptions timeouts,
     ILogger<MatchmakingService> logger)
 {
     public async Task ScanConfirmationDeadlinesAsync(CancellationToken cancellationToken)
@@ -156,7 +158,7 @@ public sealed class MatchmakingService(
         if (ticket.Status == "enqueued")
         {
             await using var queueLock = await tickets.TryLockQueueAsync(
-                ticket.QueueId, cancellationToken, TimeSpan.FromSeconds(5));
+                ticket.QueueId, cancellationToken, timeouts.QueueLockTimeout);
             if (queueLock is null)
                 throw new MatchmakingException(503, "Matchmaking queue is busy. Retry cancellation.");
 

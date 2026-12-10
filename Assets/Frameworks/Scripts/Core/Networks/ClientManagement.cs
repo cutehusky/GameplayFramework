@@ -1,4 +1,6 @@
-﻿using Frameworks.Scripts.Utils;
+﻿using System.Threading;
+using Cysharp.Threading.Tasks;
+using Frameworks.Scripts.Utils;
 using Unity.Netcode;
 using Unity.Netcode.Transports.UTP;
 using UnityEngine;
@@ -47,6 +49,18 @@ namespace Frameworks.Scripts.Core.Networks
             manager.NetworkConfig.ConnectionData = System.Text.Encoding.UTF8.GetBytes(serverInfo.Token ?? string.Empty);
             CurrentConnectedServerInfo = serverInfo;
             if (!manager.StartClient()) throw new System.InvalidOperationException("Unity could not start the network client.");
+        }
+
+        // StartClient fails while Netcode is still shutting down the previous connection (e.g. right after a disconnect).
+        protected internal static async UniTask WaitForNetworkShutdownAsync(CancellationToken cancellationToken)
+        {
+            var manager = NetworkManager.Singleton;
+            if (manager == null)
+                return;
+            if (manager.IsListening && !manager.ShutdownInProgress)
+                manager.Shutdown();
+            while (manager.ShutdownInProgress || manager.IsListening)
+                await UniTask.Yield(PlayerLoopTiming.Update, cancellationToken);
         }
 
         internal static NetworkManager GetOrCreateNetworkManager()

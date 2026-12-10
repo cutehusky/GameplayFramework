@@ -1,5 +1,7 @@
 using System.Security.Claims;
+using Microsoft.EntityFrameworkCore;
 using Service;
+using Service.MatchmakingModule.Models;
 using Service.MatchmakingModule.Services;
 using Service.MatchmakingModule.Types;
 using Service.PlayerModule.Repositories;
@@ -22,9 +24,16 @@ internal static class MatchmakingEndpoints
         });
 
         player.MapPost("/matchmaking/enqueue", async (EnqueueRequest body, ClaimsPrincipal principal,
-            MatchmakingService service, IPlayerRepository players, CancellationToken cancellationToken) =>
+            MatchmakingService service, IPlayerRepository players, AppDbContext db,
+            CancellationToken cancellationToken) =>
         {
             var playerId = await PlayerIdAsync(principal, players, cancellationToken);
+            // A player still Pending/Joined in a match would make any new match fail to persist
+            // (IX_MatchingPlayer_ActivePlayerId), timing it out for everyone in it.
+            if (await db.Set<MatchingPlayer>().AnyAsync(member => member.PlayerId == playerId &&
+                    (member.Status == MatchingPlayerStatus.Pending || member.Status == MatchingPlayerStatus.Joined),
+                    cancellationToken))
+                throw new MatchmakingException(409, "The player is still in an active match. Rejoin or leave it first.");
             var ticketId = await service.EnqueueAsync(playerId, body.MatchData, cancellationToken);
             return Results.Ok(new { ticketId });
         });

@@ -1,5 +1,6 @@
 using CronWorker;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 using Service;
 using Service.GameServerModule.Services;
@@ -16,6 +17,10 @@ var options = builder.Configuration.GetSection("Matchmaking").Get<MatchmakingSer
 options.Validate();
 
 builder.Services.AddSingleton(options);
+var timeoutOptions = builder.Configuration.GetSection(TimeoutOptions.SectionName).Get<TimeoutOptions>()
+    ?? new TimeoutOptions();
+timeoutOptions.Validate();
+builder.Services.AddSingleton(timeoutOptions);
 builder.Services.AddSingleton<NpgsqlDataSource>(_ =>
 {
     var dataSource = new NpgsqlDataSourceBuilder(builder.Configuration.GetConnectionString("Postgres")
@@ -32,8 +37,13 @@ builder.Services.AddSingleton<MatchmakingService>();
 builder.Services.AddScoped<IServerAllocator, DockerServerAllocator>();
 builder.Services.AddScoped<GameServerManager>();
 builder.Services.AddScoped<MatchStartService>();
+builder.Services.TryAddSingleton<IMatchStart, MinimumPlayersMatchStart>();
+builder.Services.AddScoped<MatchLifecycleService>();
 builder.Services.AddHostedService<MatchmakingScanner>();
 builder.Services.AddHostedService<MatchStartWorker>();
-builder.Services.AddHostedService<GameServerCleanupWorker>();
+builder.Services.AddHostedService<MatchCleanupWorker>();
+builder.Services.AddHostedService<MatchCompleteDeadlineWorker>();
+builder.Services.AddHostedService<GameServerStaleCleanupWorker>();
+builder.Services.AddHostedService<GameServerOrphanCleanupWorker>();
 
 await builder.Build().RunAsync();

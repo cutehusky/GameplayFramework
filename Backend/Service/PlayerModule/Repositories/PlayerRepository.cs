@@ -9,9 +9,10 @@ namespace Service.PlayerModule.Repositories;
 public sealed class PlayerRepository(
     AppDbContext db,
     IConnectionMultiplexer redis,
+    TimeoutOptions timeouts,
     ILogger<PlayerRepository> logger) : IPlayerRepository
 {
-    private static readonly TimeSpan ProfileTtl = TimeSpan.FromMinutes(5);
+    private TimeSpan ProfileTtl => timeouts.PlayerProfileCacheTtl;
     
     public async Task<Player> InitializeAsync(string authId, string? name, CancellationToken cancellationToken = default)
     {
