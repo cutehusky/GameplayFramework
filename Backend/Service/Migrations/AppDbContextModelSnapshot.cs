@@ -25,34 +25,47 @@ namespace Service.Migrations
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "hstore");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
-            modelBuilder.Entity("ChatRoomPlayer", b =>
-                {
-                    b.Property<Guid>("ChatRoomsId")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("ParticipantsId")
-                        .HasColumnType("uuid");
-
-                    b.HasKey("ChatRoomsId", "ParticipantsId");
-
-                    b.HasIndex("ParticipantsId");
-
-                    b.ToTable("ChatRoomPlayer");
-                });
-
             modelBuilder.Entity("Service.ChatModule.Models.ChatRoom", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DeactivatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("GroupId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("LastActivityAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("PlayerId1")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PlayerId2")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Type")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 
-                    b.ToTable("ChatRooms");
+                    b.HasIndex("GroupId")
+                        .IsUnique();
+
+                    b.HasIndex("PlayerId2");
+
+                    b.HasIndex("PlayerId1", "PlayerId2")
+                        .IsUnique();
+
+                    b.ToTable("ChatRooms", t =>
+                        {
+                            t.HasCheckConstraint("CK_ChatRoom_Type", "(\"Type\" = 0 AND \"GroupId\" IS NULL AND \"PlayerId1\" IS NOT NULL AND \"PlayerId2\" IS NOT NULL) OR (\"Type\" = 1 AND \"GroupId\" IS NOT NULL AND \"PlayerId1\" IS NULL AND \"PlayerId2\" IS NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Service.ChatModule.Models.Message", b =>
@@ -63,29 +76,40 @@ namespace Service.Migrations
 
                     b.Property<string>("Content")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
 
-                    b.Property<Guid>("ReceiverId")
-                        .HasColumnType("uuid");
+                    b.Property<int>("ContentType")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("EditedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid?>("RoomId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("SenderId")
+                    b.Property<Guid?>("SenderId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTime>("Timestamp")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("Type")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
-
-                    b.HasIndex("ReceiverId");
-
-                    b.HasIndex("RoomId");
 
                     b.HasIndex("SenderId");
 
-                    b.ToTable("Messages");
+                    b.HasIndex("RoomId", "Id");
+
+                    b.ToTable("Messages", t =>
+                        {
+                            t.HasCheckConstraint("CK_Message_Type", "(\"Type\" = 0 AND \"SenderId\" IS NOT NULL) OR (\"Type\" = 1 AND \"SenderId\" IS NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Service.GameServerModule.Models.GameServer", b =>
@@ -261,6 +285,21 @@ namespace Service.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<bool>("CanJoinToIndividualGroupChatRooms")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CanOtherPlayersSeeFriends")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CanReceiveFriendRequests")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CanReceiveGroupInvites")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CanReceiveMessagesFromNonFriends")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -372,9 +411,6 @@ namespace Service.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("ChatRoomId")
-                        .HasColumnType("uuid");
-
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -397,9 +433,6 @@ namespace Service.Migrations
                         .HasColumnType("character varying(16)");
 
                     b.HasKey("Id");
-
-                    b.HasIndex("ChatRoomId")
-                        .IsUnique();
 
                     b.HasIndex("OwnerId");
 
@@ -523,40 +556,38 @@ namespace Service.Migrations
                     b.ToTable("GroupMembers");
                 });
 
-            modelBuilder.Entity("ChatRoomPlayer", b =>
+            modelBuilder.Entity("Service.ChatModule.Models.ChatRoom", b =>
                 {
-                    b.HasOne("Service.ChatModule.Models.ChatRoom", null)
-                        .WithMany()
-                        .HasForeignKey("ChatRoomsId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                    b.HasOne("Service.SocialModule.Models.Group", "Group")
+                        .WithOne("ChatRoom")
+                        .HasForeignKey("Service.ChatModule.Models.ChatRoom", "GroupId")
+                        .OnDelete(DeleteBehavior.Cascade);
 
-                    b.HasOne("Service.PlayerModule.Models.Player", null)
+                    b.HasOne("Service.PlayerModule.Models.Player", "Player1")
                         .WithMany()
-                        .HasForeignKey("ParticipantsId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .HasForeignKey("PlayerId1");
+
+                    b.HasOne("Service.PlayerModule.Models.Player", "Player2")
+                        .WithMany()
+                        .HasForeignKey("PlayerId2");
+
+                    b.Navigation("Group");
+
+                    b.Navigation("Player1");
+
+                    b.Navigation("Player2");
                 });
 
             modelBuilder.Entity("Service.ChatModule.Models.Message", b =>
                 {
-                    b.HasOne("Service.PlayerModule.Models.Player", "Receiver")
-                        .WithMany()
-                        .HasForeignKey("ReceiverId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
                     b.HasOne("Service.ChatModule.Models.ChatRoom", "Room")
                         .WithMany("Messages")
-                        .HasForeignKey("RoomId");
+                        .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Cascade);
 
                     b.HasOne("Service.PlayerModule.Models.Player", "Sender")
                         .WithMany()
-                        .HasForeignKey("SenderId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.Navigation("Receiver");
+                        .HasForeignKey("SenderId");
 
                     b.Navigation("Room");
 
@@ -658,19 +689,11 @@ namespace Service.Migrations
 
             modelBuilder.Entity("Service.SocialModule.Models.Group", b =>
                 {
-                    b.HasOne("Service.ChatModule.Models.ChatRoom", "ChatRoom")
-                        .WithOne("Group")
-                        .HasForeignKey("Service.SocialModule.Models.Group", "ChatRoomId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
                     b.HasOne("Service.PlayerModule.Models.Player", "Owner")
                         .WithMany()
                         .HasForeignKey("OwnerId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
-
-                    b.Navigation("ChatRoom");
 
                     b.Navigation("Owner");
                 });
@@ -742,8 +765,6 @@ namespace Service.Migrations
 
             modelBuilder.Entity("Service.ChatModule.Models.ChatRoom", b =>
                 {
-                    b.Navigation("Group");
-
                     b.Navigation("Messages");
                 });
 
@@ -761,6 +782,9 @@ namespace Service.Migrations
 
             modelBuilder.Entity("Service.SocialModule.Models.Group", b =>
                 {
+                    b.Navigation("ChatRoom")
+                        .IsRequired();
+
                     b.Navigation("Members");
                 });
 #pragma warning restore 612, 618

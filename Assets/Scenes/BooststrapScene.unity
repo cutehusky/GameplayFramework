@@ -637,6 +637,22 @@ MonoBehaviour:
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
     prefab: {fileID: 6231331697019406801, guid: b385c89bd7f3d2147977a8c9fbef4498, type: 3}
+  - key: ChatsPage
+    address:
+      m_AssetGUID: 
+      m_SubObjectName: 
+      m_SubObjectType: 
+      m_SubObjectGUID: 
+      m_EditorAssetChanged: 0
+    prefab: {fileID: 7284143433691864891, guid: fe9142d2d1353304ba13e4bab7cfae5b, type: 3}
+  - key: ChatRoomPage
+    address:
+      m_AssetGUID: 
+      m_SubObjectName: 
+      m_SubObjectType: 
+      m_SubObjectGUID: 
+      m_EditorAssetChanged: 0
+    prefab: {fileID: 5012595789683413568, guid: cdc3cb3fd06d42c439f1a9d9a451f315, type: 3}
   canvas: {fileID: 1101688449}
   eventSystem: {fileID: 1872934502}
   loadingOverlayPrefab: {fileID: 7696135065407869903, guid: a74e2d85318a71747afc9611cbab28f4, type: 3}
@@ -760,6 +776,9 @@ GameObject:
   - component: {fileID: 1890848800}
   - component: {fileID: 1890848799}
   - component: {fileID: 1890848798}
+  - component: {fileID: 1890848803}
+  - component: {fileID: 1890848802}
+  - component: {fileID: 1890848801}
   m_Layer: 0
   m_Name: NetworkManagement
   m_TagString: Untagged
@@ -855,6 +874,42 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &1890848801
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1890848797}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1fb59bd63e30430d9290ecb5bc529e54, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Frameworks.Scripts.Core.Networks.DedicatedServerClientManagement
+--- !u!114 &1890848802
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1890848797}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d2dd29d3445145a9af4e1410a6951218, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Frameworks.Scripts.Core.Networks.SelfHostedServerManagement
+--- !u!114 &1890848803
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1890848797}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 0b6822e1f93b446e9709d1950940b73f, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Frameworks.Scripts.Core.Networks.SelfHostedServerClientManagement
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0

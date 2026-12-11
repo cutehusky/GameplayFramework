@@ -1,4 +1,5 @@
 ﻿using Service.Hosting;
+using GrcpAPI.Chat;
 using GrcpAPI.Friends;
 using GrcpAPI.GameServerMatches;
 using GrcpAPI.Matchmaking;
@@ -25,6 +26,7 @@ app.MapGrpcService<PlayersService>();
 app.MapGrpcService<MatchmakingGrpcService>();
 app.MapGrpcService<FriendsGrpcService>();
 app.MapGrpcService<GroupsGrpcService>();
+app.MapGrpcService<ChatGrpcService>();
 app.MapGrpcService<GameServerMatchesService>();
 app.MapGet("/",
     () =>

@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Service.PlayerModule.Services;
+using Service.Shared;
 using Service.SocialModule.Services;
 using RestfulAPI.Groups.Dtos;
 using RestfulAPI.Groups.Views;
@@ -28,14 +29,15 @@ internal static class GroupEndpoints
             return Results.Created($"/groups/{groupId:D}", new { id = groupId });
         });
 
-        // ?q= filters by name (case-insensitive contains); first 20 public groups by name, with myRole set on
-        // the ones the caller is in.
-        groups.MapGet("/", async (ClaimsPrincipal principal, string? q,
+        // ?q= filters by name (case-insensitive contains); public groups with myRole set on the ones the caller
+        // is in. ?sort=name (default) or newest. Paged with ?limit=&cursor= (PageView), as are all the lists below.
+        groups.MapGet("/", async (ClaimsPrincipal principal, string? q, string? sort, string? cursor, int? limit,
             PlayerService players, GroupService service, CancellationToken token) =>
         {
+            var order = SortOrder.Parse<GroupSearchSort>(sort);
             var playerId = await PlayerIdAsync(principal, players, token);
-            var list = await service.SearchGroupsAsync(playerId, q, token);
-            return Results.Ok(list.Select(item =>
+            var page = await service.SearchGroupsAsync(playerId, q, order, cursor, limit, token);
+            return Results.Ok(page.ToView(item =>
                 item.Group.ToView(item.MemberCount, service.MaxMembersPerGroup, item.MyRole)));
         });
 
@@ -55,20 +57,24 @@ internal static class GroupEndpoints
             return Results.Ok(new GroupActionsView(service.GetAllActions()));
         });
 
-        groups.MapGet("/mine", async (ClaimsPrincipal principal,
+        // ?sort=joined (in the order the caller joined, default), recent (latest joined first) or name.
+        groups.MapGet("/mine", async (ClaimsPrincipal principal, string? sort, string? cursor, int? limit,
             PlayerService players, GroupService service, CancellationToken token) =>
         {
+            var order = SortOrder.Parse<MyGroupSort>(sort);
             var playerId = await PlayerIdAsync(principal, players, token);
-            var list = await service.GetMyGroupsAsync(playerId, token);
-            return Results.Ok(list.Select(item => item.Group.ToView(item.MemberCount, service.MaxMembersPerGroup, item.Role)));
+            var page = await service.GetMyGroupsAsync(playerId, order, cursor, limit, token);
+            return Results.Ok(page.ToView(item =>
+                item.Group.ToView(item.MemberCount, service.MaxMembersPerGroup, item.Role)));
         });
 
+        // Includes myRole, the caller's role (null when not a member).
         groups.MapGet("/{groupId:guid}", async (ClaimsPrincipal principal, Guid groupId,
             PlayerService players, GroupService service, CancellationToken token) =>
         {
-            await PlayerIdAsync(principal, players, token);
-            var (group, count) = await service.GetGroupAsync(groupId, token);
-            return Results.Ok(group.ToView(count, service.MaxMembersPerGroup));
+            var playerId = await PlayerIdAsync(principal, players, token);
+            var (group, count, myRole) = await service.GetGroupAsync(groupId, playerId, token);
+            return Results.Ok(group.ToView(count, service.MaxMembersPerGroup, myRole));
         });
 
         groups.MapPatch("/{groupId:guid}", async (ClaimsPrincipal principal, Guid groupId, UpdateGroupBody body,
@@ -88,12 +94,14 @@ internal static class GroupEndpoints
         });
 
         // Members.
-        groups.MapGet("/{groupId:guid}/members", async (ClaimsPrincipal principal, Guid groupId,
-            PlayerService players, GroupService service, CancellationToken token) =>
+        // ?sort=role (owner, admins, members; each by join time; default), name or joined.
+        groups.MapGet("/{groupId:guid}/members", async (ClaimsPrincipal principal, Guid groupId, string? sort,
+            string? cursor, int? limit, PlayerService players, GroupService service, CancellationToken token) =>
         {
+            var order = SortOrder.Parse<MemberSort>(sort);
             await PlayerIdAsync(principal, players, token);
-            var members = await service.GetMembersAsync(groupId, token);
-            return Results.Ok(members.Select(member => member.ToView()));
+            var page = await service.GetMembersAsync(groupId, order, cursor, limit, token);
+            return Results.Ok(page.ToView(member => member.ToView()));
         });
 
         groups.MapPost("/{groupId:guid}/leave", async (ClaimsPrincipal principal, Guid groupId,
@@ -139,20 +147,21 @@ internal static class GroupEndpoints
             return Results.Created($"/groups/invitations/{invitationId:D}", new { id = invitationId });
         });
 
+        // Pending, newest first.
         groups.MapGet("/{groupId:guid}/invitations", async (ClaimsPrincipal principal, Guid groupId,
-            PlayerService players, GroupService service, CancellationToken token) =>
+            string? cursor, int? limit, PlayerService players, GroupService service, CancellationToken token) =>
         {
             var playerId = await PlayerIdAsync(principal, players, token);
-            var list = await service.GetGroupInvitationsAsync(playerId, groupId, token);
-            return Results.Ok(list.Select(invitation => invitation.ToView()));
+            var page = await service.GetGroupInvitationsAsync(playerId, groupId, cursor, limit, token);
+            return Results.Ok(page.ToView(invitation => invitation.ToView()));
         });
 
-        groups.MapGet("/invitations", async (ClaimsPrincipal principal,
+        groups.MapGet("/invitations", async (ClaimsPrincipal principal, string? cursor, int? limit,
             PlayerService players, GroupService service, CancellationToken token) =>
         {
             var playerId = await PlayerIdAsync(principal, players, token);
-            var list = await service.GetMyInvitationsAsync(playerId, token);
-            return Results.Ok(list.Select(invitation => invitation.ToView()));
+            var page = await service.GetMyInvitationsAsync(playerId, cursor, limit, token);
+            return Results.Ok(page.ToView(invitation => invitation.ToView()));
         });
 
         groups.MapPost("/invitations/{invitationId:guid}/accept", async (ClaimsPrincipal principal,
@@ -188,20 +197,21 @@ internal static class GroupEndpoints
             return Results.Created($"/groups/join-requests/{requestId:D}", new { id = requestId });
         });
 
+        // Pending, newest first.
         groups.MapGet("/{groupId:guid}/join-requests", async (ClaimsPrincipal principal, Guid groupId,
-            PlayerService players, GroupService service, CancellationToken token) =>
+            string? cursor, int? limit, PlayerService players, GroupService service, CancellationToken token) =>
         {
             var playerId = await PlayerIdAsync(principal, players, token);
-            var list = await service.GetGroupJoinRequestsAsync(playerId, groupId, token);
-            return Results.Ok(list.Select(request => request.ToView()));
+            var page = await service.GetGroupJoinRequestsAsync(playerId, groupId, cursor, limit, token);
+            return Results.Ok(page.ToView(request => request.ToView()));
         });
 
-        groups.MapGet("/join-requests", async (ClaimsPrincipal principal,
+        groups.MapGet("/join-requests", async (ClaimsPrincipal principal, string? cursor, int? limit,
             PlayerService players, GroupService service, CancellationToken token) =>
         {
             var playerId = await PlayerIdAsync(principal, players, token);
-            var list = await service.GetMyJoinRequestsAsync(playerId, token);
-            return Results.Ok(list.Select(request => request.ToView()));
+            var page = await service.GetMyJoinRequestsAsync(playerId, cursor, limit, token);
+            return Results.Ok(page.ToView(request => request.ToView()));
         });
 
         groups.MapPost("/join-requests/{requestId:guid}/accept", async (ClaimsPrincipal principal,

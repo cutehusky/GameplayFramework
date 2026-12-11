@@ -14,11 +14,12 @@ import "google/protobuf/empty.proto";
 service Groups {
   // POST /groups. The caller becomes the owner.
   rpc CreateGroup (CreateGroupRequest) returns (CreateGroupReply);
-  // GET /groups?q=. First 20 public groups by name; my_role is set on the ones the caller is in.
+  // GET /groups?q=. Public groups (sort: name or newest); my_role is set on the ones the caller is in.
+  // Every list call is paged with limit and cursor; keep calling with the reply's next_cursor until it is empty.
   rpc SearchGroups (SearchGroupsRequest) returns (GroupList);
-  // GET /groups/mine. Includes my_role.
+  // GET /groups/mine. Includes my_role. In the order the caller joined.
   rpc ListMyGroups (ListMyGroupsRequest) returns (GroupList);
-  // GET /groups/{group_id}.
+  // GET /groups/{group_id}. my_role is set when the caller is a member.
   rpc GetGroup (GroupIdRequest) returns (GroupInfo);
   // PATCH /groups/{group_id}. Owner or admin; unset fields are kept.
   rpc UpdateGroup (UpdateGroupRequest) returns (google.protobuf.Empty);
@@ -29,8 +30,8 @@ service Groups {
   // GET /groups/actions: every action name IGroupPolicy.AllowAction knows.
   rpc GetActions (GetActionsRequest) returns (ActionsReply);
 
-  // GET /groups/{group_id}/members. Owner first, then admins, then members.
-  rpc ListMembers (GroupIdRequest) returns (MemberList);
+  // GET /groups/{group_id}/members. See ListMembersRequest.sort.
+  rpc ListMembers (ListMembersRequest) returns (MemberList);
   // POST /groups/{group_id}/leave. The owner must transfer ownership first (FAILED_PRECONDITION).
   rpc LeaveGroup (GroupIdRequest) returns (google.protobuf.Empty);
   // DELETE /groups/{group_id}/members/{player_id}. Owner removes anyone; admins remove members only.
@@ -42,8 +43,8 @@ service Groups {
 
   // POST /groups/{group_id}/invitations. Owner or admin; only the owner can invite as Admin.
   rpc Invite (InviteRequest) returns (InviteReply);
-  // GET /groups/{group_id}/invitations. Pending; owner or admin.
-  rpc ListGroupInvitations (GroupIdRequest) returns (InvitationList);
+  // GET /groups/{group_id}/invitations. Pending, newest first; owner or admin.
+  rpc ListGroupInvitations (ListGroupInvitationsRequest) returns (InvitationList);
   // GET /groups/invitations. Pending invitations the caller received.
   rpc ListMyInvitations (ListMyInvitationsRequest) returns (InvitationList);
   // POST /groups/invitations/{id}/accept|reject (invitee) and /cancel (inviter, owner or admin).
@@ -53,8 +54,8 @@ service Groups {
 
   // POST /groups/{group_id}/join-requests. PERMISSION_DENIED for a private group.
   rpc RequestToJoin (JoinRequestRequest) returns (RequestToJoinReply);
-  // GET /groups/{group_id}/join-requests. Pending; owner or admin.
-  rpc ListGroupJoinRequests (GroupIdRequest) returns (JoinRequestList);
+  // GET /groups/{group_id}/join-requests. Pending, newest first; owner or admin.
+  rpc ListGroupJoinRequests (ListGroupJoinRequestsRequest) returns (JoinRequestList);
   // GET /groups/join-requests. Pending requests the caller sent.
   rpc ListMyJoinRequests (ListMyJoinRequestsRequest) returns (JoinRequestList);
   // POST /groups/join-requests/{id}/accept|reject (owner or admin) and /cancel (requester).
@@ -78,9 +79,22 @@ message CreateGroupReply {
 
 message SearchGroupsRequest {
   string query = 1;
+  // name (default) or newest.
+  string sort = 4;
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 2;
+  // Empty for the first page, otherwise next_cursor of the previous reply.
+  string cursor = 3;
 }
 
-message ListMyGroupsRequest {}
+message ListMyGroupsRequest {
+  // joined (in the order the caller joined, default), recent (latest joined first) or name.
+  string sort = 3;
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 1;
+  // Empty for the first page, otherwise next_cursor of the previous reply.
+  string cursor = 2;
+}
 
 message GroupIdRequest {
   string group_id = 1;
@@ -104,7 +118,7 @@ message GroupInfo {
   int32 member_count = 6;
   int32 max_members = 7;
   int64 created_at = 8;
-  // The caller's role; set by ListMyGroups, and by SearchGroups for groups the caller is in.
+  // The caller's role; set by GetGroup and ListMyGroups, and by SearchGroups for groups the caller is in.
   optional string my_role = 9;
   // The group's chat room (created with the group).
   string chat_room_id = 10;
@@ -130,6 +144,8 @@ message ActionsReply {
 
 message GroupList {
   repeated GroupInfo groups = 1;
+  // Pass as cursor to get the next page; empty on the last page.
+  string next_cursor = 2;
 }
 
 message MemberInfo {
@@ -140,8 +156,20 @@ message MemberInfo {
   int64 joined_at = 4;
 }
 
+message ListMembersRequest {
+  string group_id = 1;
+  // role (owner, admins, members; each by join time; default), name or joined.
+  string sort = 4;
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 2;
+  // Empty for the first page, otherwise next_cursor of the previous reply.
+  string cursor = 3;
+}
+
 message MemberList {
   repeated MemberInfo members = 1;
+  // Pass as cursor to get the next page; empty on the last page.
+  string next_cursor = 2;
 }
 
 message MemberRequest {
@@ -184,11 +212,26 @@ message InvitationInfo {
   int64 created_at = 11;
 }
 
-message InvitationList {
-  repeated InvitationInfo invitations = 1;
+message ListGroupInvitationsRequest {
+  string group_id = 1;
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 2;
+  // Empty for the first page, otherwise next_cursor of the previous reply.
+  string cursor = 3;
 }
 
-message ListMyInvitationsRequest {}
+message InvitationList {
+  repeated InvitationInfo invitations = 1;
+  // Pass as cursor to get the next page; empty on the last page.
+  string next_cursor = 2;
+}
+
+message ListMyInvitationsRequest {
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 1;
+  // Empty for the first page, otherwise next_cursor of the previous reply.
+  string cursor = 2;
+}
 
 message InvitationIdRequest {
   string invitation_id = 1;
@@ -216,11 +259,26 @@ message JoinRequestInfo {
   int64 created_at = 8;
 }
 
-message JoinRequestList {
-  repeated JoinRequestInfo requests = 1;
+message ListGroupJoinRequestsRequest {
+  string group_id = 1;
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 2;
+  // Empty for the first page, otherwise next_cursor of the previous reply.
+  string cursor = 3;
 }
 
-message ListMyJoinRequestsRequest {}
+message JoinRequestList {
+  repeated JoinRequestInfo requests = 1;
+  // Pass as cursor to get the next page; empty on the last page.
+  string next_cursor = 2;
+}
+
+message ListMyJoinRequestsRequest {
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 1;
+  // Empty for the first page, otherwise next_cursor of the previous reply.
+  string cursor = 2;
+}
 
 message JoinRequestIdRequest {
   string request_id = 1;

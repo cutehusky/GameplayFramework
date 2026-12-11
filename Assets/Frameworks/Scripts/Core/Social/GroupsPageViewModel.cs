@@ -1,5 +1,3 @@
-using System;
-using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.UI;
 using R3;
@@ -16,12 +14,16 @@ namespace Frameworks.Scripts.Core.Social
     public class GroupsPageViewModel : BackendPageViewModel
     {
         private readonly ReactiveProperty<GroupsTab> _tab = new(GroupsTab.Mine);
-        private readonly ReactiveProperty<IReadOnlyList<GroupInfo>> _groups = new(Array.Empty<GroupInfo>());
+        private readonly PagedList<GroupInfo> _groups = new();
+        private readonly SortChoice _mineSort =
+            new((GroupSorts.Joined, "Joined"), (GroupSorts.Recent, "Recently joined"), (GroupSorts.Name, "Name"));
+        private readonly SortChoice _searchSort = new((GroupSorts.Name, "Name"), (GroupSorts.Newest, "Newest"));
         private readonly ReactiveProperty<bool> _isCreateOpen = new(false);
         private readonly ReactiveProperty<GroupInfo> _joining = new(null);
 
         public ReadOnlyReactiveProperty<GroupsTab> Tab => _tab;
-        public ReadOnlyReactiveProperty<IReadOnlyList<GroupInfo>> Groups => _groups;
+        // My groups or search results, in the tab's sort order, page by page.
+        public PagedList<GroupInfo> Groups => _groups;
         public ReadOnlyReactiveProperty<bool> IsCreateOpen => _isCreateOpen;
         // The group in the "Request to join" dialog, or null when it is closed.
         public ReadOnlyReactiveProperty<GroupInfo> JoiningGroup => _joining;
@@ -44,6 +46,9 @@ namespace Frameworks.Scripts.Core.Social
             Disposables.Add(NewGroupName);
             Disposables.Add(NewGroupDescription);
             Disposables.Add(NewGroupPrivate);
+            Disposables.Add(_mineSort);
+            Disposables.Add(_searchSort);
+            ShowSort();
             // Reload after a group page (opened from here) changed something, e.g. left or deleted a group.
             Disposables.Add(GroupApi.Changed.Subscribe(_ => RefreshAsync().Forget()));
         }
@@ -55,7 +60,8 @@ namespace Frameworks.Scripts.Core.Social
             if (IsBusy.CurrentValue || _tab.Value == tab)
                 return;
             _tab.Value = tab;
-            _groups.Value = Array.Empty<GroupInfo>();
+            ShowSort();
+            _groups.Clear();
             RefreshAsync().Forget();
         }
 
@@ -63,14 +69,21 @@ namespace Frameworks.Scripts.Core.Social
         {
             var tab = _tab.Value;
             var query = SearchQuery.Value;
-            await LoadAsync(async token =>
-            {
-                var groups = tab == GroupsTab.Mine
-                    ? await GroupApi.ListMyGroupsAsync(token)
-                    : await GroupApi.SearchGroupsAsync(query, token);
-                if (_tab.Value == tab)
-                    _groups.Value = groups;
-            });
+            var sort = CurrentSort.Value;
+            await LoadAsync(token => _groups.ReloadAsync(token, tab == GroupsTab.Mine
+                ? (cursor, pageToken) => GroupApi.ListMyGroupsAsync(cursor, sort: sort, cancellationToken: pageToken)
+                : (cursor, pageToken) =>
+                    GroupApi.SearchGroupsAsync(query, cursor, sort: sort, cancellationToken: pageToken)));
+        }
+
+        protected override SortChoice CurrentSort => _tab.Value == GroupsTab.Mine ? _mineSort : _searchSort;
+
+        protected override UniTask ReloadForSortAsync() => RefreshAsync();
+
+        public void LoadMore()
+        {
+            if (_groups.CanLoadMore)
+                LoadMoreAsync(_groups).Forget();
         }
 
         // The "New group" dialog.

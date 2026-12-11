@@ -123,22 +123,51 @@ public class AppDbContext(
             .IsUnique().HasFilter("\"Role\" = 'Owner'");
         
         builder.Entity<ChatRoom>()
-            .HasMany(c => c.Participants)
-            .WithMany(p => p.ChatRooms);
+            .ToTable(t => 
+                t.HasCheckConstraint("CK_ChatRoom_Type", 
+                    "(\"Type\" = 0 AND \"GroupId\" IS NULL AND \"PlayerId1\" IS NOT NULL AND \"PlayerId2\" IS NOT NULL) OR " 
+                    + "(\"Type\" = 1 AND \"GroupId\" IS NOT NULL AND \"PlayerId1\" IS NULL AND \"PlayerId2\" IS NULL)"));
+        builder.Entity<ChatRoom>()
+            .HasOne(c => c.Player1)
+            .WithMany()
+            .HasForeignKey(c => c.PlayerId1);
+        builder.Entity<ChatRoom>()
+            .HasOne(c => c.Player2)
+            .WithMany()
+            .HasForeignKey(c => c.PlayerId2);
+        builder.Entity<ChatRoom>()
+            .HasIndex(c => new { c.PlayerId1, c.PlayerId2 })
+            .IsUnique();
+        builder.Entity<ChatRoom>()
+            .HasIndex(c => new { c.GroupId })
+            .IsUnique();
+        // The direct rooms of a player, by PlayerId2 (the unique index above covers PlayerId1).
+        builder.Entity<ChatRoom>()
+            .HasIndex(c => c.PlayerId2);
+        
+        builder.Entity<Message>()
+            .ToTable(
+                t => t.HasCheckConstraint("CK_Message_Type", 
+                    "(\"Type\" = 0 AND \"SenderId\" IS NOT NULL) OR "
+                    + "(\"Type\" = 1 AND \"SenderId\" IS NULL)"));
+
         builder.Entity<Group>()
             .HasOne(c => c.ChatRoom)
             .WithOne(cr => cr.Group)
-            .HasForeignKey<Group>(c => c.ChatRoomId);
+            .HasForeignKey<ChatRoom>(c => c.GroupId)
+            // Deleting a group deletes its chat room (and, below, the room's messages).
+            .OnDelete(DeleteBehavior.Cascade);
         
         builder.Entity<Message>().HasOne(m => m.Sender)
             .WithMany()
             .HasForeignKey(m => m.SenderId);
-        builder.Entity<Message>().HasOne(m => m.Receiver)
-            .WithMany()
-            .HasForeignKey(m => m.ReceiverId);
         builder.Entity<Message>().HasOne(m => m.Room)
             .WithMany(r => r.Messages)
-            .HasForeignKey(m => m.RoomId);
+            .HasForeignKey(m => m.RoomId)
+            .OnDelete(DeleteBehavior.Cascade);
+        // Message history pages: newest first within a room (version 7 IDs sort by time).
+        builder.Entity<Message>()
+            .HasIndex(m => new { m.RoomId, m.Id });
         
         
         

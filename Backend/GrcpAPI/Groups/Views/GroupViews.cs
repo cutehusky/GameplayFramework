@@ -1,4 +1,5 @@
 using GrcpAPI.Groups.Dtos;
+using Service.Shared;
 using Service.SocialModule.Models;
 using static GrcpAPI.Timestamps;
 
@@ -20,7 +21,7 @@ internal static class GroupViews
             MemberCount = memberCount,
             MaxMembers = maxMembers,
             CreatedAt = UnixMs(group.CreatedAt),
-            ChatRoomId = group.ChatRoomId.ToString("D"),
+            ChatRoomId = (group.ChatRoom?.Id ?? Guid.Empty).ToString("D"),
             Visibility = group.Visibility
         };
         if (myRole is not null) info.MyRole = myRole;
@@ -62,17 +63,17 @@ internal static class GroupViews
         CreatedAt = UnixMs(request.CreatedAt)
     };
 
-    public static InvitationList ToReply(this IEnumerable<GroupInvitation> invitations)
+    public static InvitationList ToReply(this Page<GroupInvitation> page)
     {
-        var reply = new InvitationList();
-        reply.Invitations.AddRange(invitations.Select(invitation => invitation.ToInfo()));
+        var reply = new InvitationList { NextCursor = page.NextCursor ?? string.Empty };
+        reply.Invitations.AddRange(page.Items.Select(invitation => invitation.ToInfo()));
         return reply;
     }
 
-    public static JoinRequestList ToReply(this IEnumerable<GroupJoinRequest> requests)
+    public static JoinRequestList ToReply(this Page<GroupJoinRequest> page)
     {
-        var reply = new JoinRequestList();
-        reply.Requests.AddRange(requests.Select(request => request.ToInfo()));
+        var reply = new JoinRequestList { NextCursor = page.NextCursor ?? string.Empty };
+        reply.Requests.AddRange(page.Items.Select(request => request.ToInfo()));
         return reply;
     }
 

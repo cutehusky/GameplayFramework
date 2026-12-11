@@ -5,6 +5,7 @@ using Service.PlayerModule.Services;
 using GrcpAPI.Friends.Dtos;
 using GrcpAPI.Friends.Views;
 using GrcpAPI.Services;
+using Service.Shared;
 using Service.SocialModule.Services;
 
 namespace GrcpAPI.Friends;
@@ -31,9 +32,11 @@ public sealed class FriendsGrpcService(FriendService friends, PlayerService play
         var filter = FriendQuery.ParseFilter(request.Status);
         var direction = FriendQuery.ParseDirection(request.Direction);
         var playerId = await PlayerIdAsync(context);
-        var list = await friends.GetFriendRequestsAsync(playerId, filter, direction, context.CancellationToken);
-        var reply = new ListFriendRequestsReply();
-        reply.Requests.AddRange(list.Select(item => item.ToInfo()));
+        var page = await friends.GetSelfFriendRequestsAsync(playerId, filter, direction,
+            SortOrder.Parse<FriendRequestSort>(request.Sort), request.Cursor,
+            request.Limit, context.CancellationToken);
+        var reply = new ListFriendRequestsReply { NextCursor = page.NextCursor ?? string.Empty };
+        reply.Requests.AddRange(page.Items.Select(item => item.ToInfo()));
         return reply;
     }
 
@@ -61,16 +64,19 @@ public sealed class FriendsGrpcService(FriendService friends, PlayerService play
     public override async Task<ListFriendsReply> ListFriends(ListFriendsRequest request, ServerCallContext context)
     {
         Guid? targetId = string.IsNullOrEmpty(request.PlayerId) ? null : GrpcCalls.ParseId(request.PlayerId, "player_id");
+        var sort = SortOrder.Parse<FriendSort>(request.Sort);
         var playerId = await PlayerIdAsync(context);
         var owner = targetId ?? playerId;
         // Notes are private: only the caller's own list carries them.
         var ownList = targetId is null;
-        var list = targetId is { } target
-            ? await friends.GetFriendsByPlayerIdAsync(playerId, target, context.CancellationToken)
-            : await friends.GetFriendsAsync(playerId, context.CancellationToken);
+        var page = targetId is { } target
+            ? await friends.GetFriendsByPlayerIdAsync(playerId, target, sort, request.Cursor, request.Limit,
+                context.CancellationToken)
+            : await friends.GetSelfFriendsAsync(playerId, sort, request.Cursor, request.Limit,
+                context.CancellationToken);
 
-        var reply = new ListFriendsReply();
-        reply.Friends.AddRange(list.Select(friend => friend.ToInfo(owner, ownList)));
+        var reply = new ListFriendsReply { NextCursor = page.NextCursor ?? string.Empty };
+        reply.Friends.AddRange(page.Items.Select(friend => friend.ToInfo(owner, ownList)));
         return reply;
     }
 
@@ -92,9 +98,11 @@ public sealed class FriendsGrpcService(FriendService friends, PlayerService play
     public override async Task<ListBlockedPlayersReply> ListBlockedPlayers(ListBlockedPlayersRequest request,
         ServerCallContext context)
     {
-        var list = await friends.GetBlacklistAsync(await PlayerIdAsync(context), context.CancellationToken);
-        var reply = new ListBlockedPlayersReply();
-        reply.Players.AddRange(list.Select(entry => entry.ToInfo()));
+        var sort = SortOrder.Parse<BlockSort>(request.Sort);
+        var page = await friends.GetBlacklistAsync(await PlayerIdAsync(context), sort, request.Cursor, request.Limit,
+            context.CancellationToken);
+        var reply = new ListBlockedPlayersReply { NextCursor = page.NextCursor ?? string.Empty };
+        reply.Players.AddRange(page.Items.Select(entry => entry.ToInfo()));
         return reply;
     }
 

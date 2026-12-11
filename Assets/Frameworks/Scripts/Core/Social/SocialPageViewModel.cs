@@ -14,14 +14,15 @@ namespace Frameworks.Scripts.Core.Social
     }
 
     // The Social page: the player's friends (with private notes), finding players by name or ID and sending them
-    // friend requests, plus the ways into friend requests and the blocked list.
+    // friend requests, plus the ways into friend requests and the blocked list. Both lists load page by page.
     public class SocialPageViewModel : BackendPageViewModel
     {
         private readonly ReactiveProperty<SocialTab> _tab = new(SocialTab.Friends);
-        private readonly ReactiveProperty<IReadOnlyList<FriendInfo>> _friends = new(Array.Empty<FriendInfo>());
+        private readonly SortChoice _friendSort =
+            new((FriendSorts.Name, "Name"), (FriendSorts.Recent, "Recently added"));
+        private readonly PagedList<FriendInfo> _friends;
         private readonly ReactiveProperty<FriendInfo> _editingNoteFor = new(null);
-        private readonly ReactiveProperty<IReadOnlyList<PlayerSearchResult>> _results =
-            new(Array.Empty<PlayerSearchResult>());
+        private readonly PagedList<PlayerSearchResult> _results = new();
         private readonly ReactiveProperty<bool> _hasSearched = new(false);
         private readonly ReactiveProperty<PlayerSearchResult> _adding = new(null);
         private readonly HashSet<string> _requested = new();
@@ -29,14 +30,15 @@ namespace Frameworks.Scripts.Core.Social
         public ReadOnlyReactiveProperty<SocialTab> Tab => _tab;
 
         // ---- Friends tab ----
-        public ReadOnlyReactiveProperty<IReadOnlyList<FriendInfo>> Friends => _friends;
+        // In the order of the sort button (by name by default).
+        public PagedList<FriendInfo> Friends => _friends;
         // The friend whose note is being edited, or null when the note dialog is closed.
         public ReadOnlyReactiveProperty<FriendInfo> EditingNoteFor => _editingNoteFor;
         public ReactiveProperty<string> NoteDraft { get; } = new(string.Empty);
 
         // ---- Find players tab ----
         public ReactiveProperty<string> SearchQuery { get; } = new(string.Empty);
-        public ReadOnlyReactiveProperty<IReadOnlyList<PlayerSearchResult>> SearchResults => _results;
+        public PagedList<PlayerSearchResult> SearchResults => _results;
         // False until the first search, so the page can show a hint instead of "No players found".
         public ReadOnlyReactiveProperty<bool> HasSearched => _hasSearched;
         // The player in the "Add friend" dialog, or null when it is closed.
@@ -45,6 +47,9 @@ namespace Frameworks.Scripts.Core.Social
 
         public SocialPageViewModel()
         {
+            _friends = new PagedList<FriendInfo>((cursor, token) =>
+                FriendApi.ListFriendsAsync(cursor: cursor, sort: _friendSort.Value, cancellationToken: token));
+            Disposables.Add(_friendSort);
             Disposables.Add(_tab);
             Disposables.Add(_friends);
             Disposables.Add(_editingNoteFor);
@@ -54,7 +59,13 @@ namespace Frameworks.Scripts.Core.Social
             Disposables.Add(NoteDraft);
             Disposables.Add(SearchQuery);
             Disposables.Add(RequestMessage);
+            ShowSort();
         }
+
+        // Search results come back by name only, so only the friends list has a sort button.
+        protected override SortChoice CurrentSort => _tab.Value == SocialTab.Friends ? _friendSort : null;
+
+        protected override UniTask ReloadForSortAsync() => RefreshAsync();
 
         public override void OnPageShown()
         {
@@ -67,6 +78,7 @@ namespace Frameworks.Scripts.Core.Social
             if (IsBusy.CurrentValue || _tab.Value == tab)
                 return;
             _tab.Value = tab;
+            ShowSort();
             if (tab == SocialTab.Friends)
                 RefreshAsync().Forget();
         }
@@ -74,6 +86,18 @@ namespace Frameworks.Scripts.Core.Social
         public void OpenRequests() => UIManager.Instance.ShowPage<FriendRequestsPage>();
 
         public void OpenBlocked() => UIManager.Instance.ShowPage<BlockedPlayersPage>();
+
+        // The list of the current tab, for the page's list view.
+        public void LoadMore()
+        {
+            if (_tab.Value == SocialTab.Friends)
+            {
+                if (_friends.CanLoadMore)
+                    LoadMoreAsync(_friends).Forget();
+            }
+            else if (_results.CanLoadMore)
+                LoadMoreAsync(_results).Forget();
+        }
 
         // ---- Friends ----
 
@@ -86,12 +110,7 @@ namespace Frameworks.Scripts.Core.Social
                 return;
             }
 
-            await LoadAsync(async token =>
-            {
-                var friends = await FriendApi.ListFriendsAsync(cancellationToken: token);
-                friends.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-                _friends.Value = friends;
-            });
+            await LoadAsync(token => _friends.ReloadAsync(token));
         }
 
         public async UniTask RemoveAsync(FriendInfo friend)
@@ -133,19 +152,13 @@ namespace Frameworks.Scripts.Core.Social
 
             _editingNoteFor.Value = null;
             // Replace the row's data so the list shows the new note.
-            var list = new List<FriendInfo>(_friends.Value);
-            var index = list.FindIndex(item => item.PlayerId == friend.PlayerId);
-            if (index >= 0)
+            _friends.Replace(item => item.PlayerId == friend.PlayerId, new FriendInfo
             {
-                list[index] = new FriendInfo
-                {
-                    PlayerId = friend.PlayerId,
-                    Name = friend.Name,
-                    Since = friend.Since,
-                    Note = note.Length == 0 ? null : note
-                };
-                _friends.Value = list;
-            }
+                PlayerId = friend.PlayerId,
+                Name = friend.Name,
+                Since = friend.Since,
+                Note = note.Length == 0 ? null : note
+            });
         }
 
         public static string DisplayName(FriendInfo friend) =>
@@ -155,9 +168,7 @@ namespace Frameworks.Scripts.Core.Social
         {
             if (_editingNoteFor.Value?.PlayerId == friend.PlayerId)
                 _editingNoteFor.Value = null;
-            var list = new List<FriendInfo>(_friends.Value);
-            list.RemoveAll(item => item.PlayerId == friend.PlayerId);
-            _friends.Value = list;
+            _friends.RemoveAll(item => item.PlayerId == friend.PlayerId);
         }
 
         // ---- Find players ----
@@ -176,9 +187,9 @@ namespace Frameworks.Scripts.Core.Social
 
             await LoadAsync(async token =>
             {
-                var results = await PlayerProfileApi.SearchPlayersAsync(query, token);
+                await _results.ReloadAsync(token, (cursor, pageToken) =>
+                    PlayerProfileApi.SearchPlayersAsync(query, cursor, cancellationToken: pageToken));
                 _hasSearched.Value = true;
-                _results.Value = results;
             });
         }
 
@@ -206,8 +217,8 @@ namespace Frameworks.Scripts.Core.Social
                 return;
             _requested.Add(player.Id);
             _adding.Value = null;
-            // Re-render so the row shows "Requested".
-            _results.Value = new List<PlayerSearchResult>(_results.Value);
+            // Re-render so the row shows "Request sent".
+            _results.Touch();
         }
     }
 }

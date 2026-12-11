@@ -1,5 +1,6 @@
 ﻿using Service.Hosting;
 using RestfulAPI;
+using RestfulAPI.Chat;
 using RestfulAPI.Friends;
 using RestfulAPI.GameServerMatches;
 using RestfulAPI.Matchmaking;
@@ -39,5 +40,6 @@ app.MapMatchmakingEndpoints();
 app.MapPlayerEndpoints();
 app.MapFriendEndpoints();
 app.MapGroupEndpoints();
+app.MapChatEndpoints();
 app.MapGameServerMatchEndpoints();
 app.Run();

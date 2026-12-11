@@ -66,10 +66,10 @@ public sealed class PlayersService(PlayerService playerService, IUserProfilePoli
 
     public override async Task<PlayerSearchList> SearchPlayers(SearchPlayersRequest request, ServerCallContext context)
     {
-        var list = await playerService.SearchPlayersAsync(GrpcCalls.AuthId(context), request.Query,
-            context.CancellationToken);
-        var reply = new PlayerSearchList();
-        reply.Players.AddRange(list.Select(item =>
+        var page = await playerService.SearchPlayersAsync(GrpcCalls.AuthId(context), request.Query,
+            request.Cursor, request.Limit, context.CancellationToken);
+        var reply = new PlayerSearchList { NextCursor = page.NextCursor ?? string.Empty };
+        reply.Players.AddRange(page.Items.Select(item =>
             new PlayerSearchResult { Player = item.Player.ToReply(), IsFriend = item.IsFriend }));
         return reply;
     }

@@ -1,5 +1,3 @@
-using System;
-using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.UI;
 using R3;
@@ -16,14 +14,15 @@ namespace Frameworks.Scripts.Core.Social
     public class GroupInboxPageViewModel : BackendPageViewModel
     {
         private readonly ReactiveProperty<GroupInboxTab> _tab = new(GroupInboxTab.Invitations);
-        private readonly ReactiveProperty<IReadOnlyList<GroupInvitationInfo>> _invitations =
-            new(Array.Empty<GroupInvitationInfo>());
-        private readonly ReactiveProperty<IReadOnlyList<GroupJoinRequestInfo>> _joinRequests =
-            new(Array.Empty<GroupJoinRequestInfo>());
+        private readonly PagedList<GroupInvitationInfo> _invitations =
+            new((cursor, token) => GroupApi.ListMyInvitationsAsync(cursor, cancellationToken: token));
+        private readonly PagedList<GroupJoinRequestInfo> _joinRequests =
+            new((cursor, token) => GroupApi.ListMyJoinRequestsAsync(cursor, cancellationToken: token));
 
         public ReadOnlyReactiveProperty<GroupInboxTab> Tab => _tab;
-        public ReadOnlyReactiveProperty<IReadOnlyList<GroupInvitationInfo>> Invitations => _invitations;
-        public ReadOnlyReactiveProperty<IReadOnlyList<GroupJoinRequestInfo>> JoinRequests => _joinRequests;
+        // Newest first, page by page.
+        public PagedList<GroupInvitationInfo> Invitations => _invitations;
+        public PagedList<GroupJoinRequestInfo> JoinRequests => _joinRequests;
 
         public GroupInboxPageViewModel()
         {
@@ -45,50 +44,43 @@ namespace Frameworks.Scripts.Core.Social
         public async UniTask RefreshAsync()
         {
             var tab = _tab.Value;
-            await LoadAsync(async token =>
+            await LoadAsync(token => tab == GroupInboxTab.Invitations
+                ? _invitations.ReloadAsync(token)
+                : _joinRequests.ReloadAsync(token));
+        }
+
+        // The list of the current tab, for the page's list view.
+        public void LoadMore()
+        {
+            if (_tab.Value == GroupInboxTab.Invitations)
             {
-                if (tab == GroupInboxTab.Invitations)
-                {
-                    var invitations = await GroupApi.ListMyInvitationsAsync(token);
-                    invitations.Sort((a, b) => b.CreatedAt.CompareTo(a.CreatedAt));
-                    _invitations.Value = invitations;
-                }
-                else
-                {
-                    var requests = await GroupApi.ListMyJoinRequestsAsync(token);
-                    requests.Sort((a, b) => b.CreatedAt.CompareTo(a.CreatedAt));
-                    _joinRequests.Value = requests;
-                }
-            });
+                if (_invitations.CanLoadMore)
+                    LoadMoreAsync(_invitations).Forget();
+            }
+            else if (_joinRequests.CanLoadMore)
+                LoadMoreAsync(_joinRequests).Forget();
         }
 
         public async UniTask AcceptAsync(GroupInvitationInfo invitation)
         {
             if (!await RunAsync(token => GroupApi.AcceptInvitationAsync(invitation.Id, token)))
                 return;
-            _invitations.Value = Without(_invitations.Value, item => item.Id == invitation.Id);
+            _invitations.RemoveAll(item => item.Id == invitation.Id);
             GroupApi.NotifyChanged();
         }
 
         public async UniTask RejectAsync(GroupInvitationInfo invitation)
         {
             if (await RunAsync(token => GroupApi.RejectInvitationAsync(invitation.Id, token)))
-                _invitations.Value = Without(_invitations.Value, item => item.Id == invitation.Id);
+                _invitations.RemoveAll(item => item.Id == invitation.Id);
         }
 
         public async UniTask CancelAsync(GroupJoinRequestInfo request)
         {
             if (await RunAsync(token => GroupApi.CancelJoinRequestAsync(request.Id, token)))
-                _joinRequests.Value = Without(_joinRequests.Value, item => item.Id == request.Id);
+                _joinRequests.RemoveAll(item => item.Id == request.Id);
         }
 
         public void OpenGroup(string groupId) => UIManager.Instance.ShowPage<GroupDetailPage>().Open(groupId);
-
-        private static IReadOnlyList<T> Without<T>(IReadOnlyList<T> items, Predicate<T> match)
-        {
-            var list = new List<T>(items);
-            list.RemoveAll(match);
-            return list;
-        }
     }
 }

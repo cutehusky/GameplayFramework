@@ -10,6 +10,8 @@ using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
+using Service.ChatModule.Policies;
+using Service.ChatModule.Services;
 using Service.GameServerModule.Services;
 using Service.MatchmakingModule.Policies;
 using Service.MatchmakingModule.Services;
@@ -75,6 +77,11 @@ public static class GameplayHostSetup
         services.AddSingleton(appearanceOptions);
         services.TryAddSingleton<IUserProfilePolicy, DefaultUserProfilePolicy>();
         services.AddScoped<PlayerService>();
+        var friendOptions = configuration.GetSection(DefaultFriendPolicyOptions.SectionName)
+            .Get<DefaultFriendPolicyOptions>() ?? new DefaultFriendPolicyOptions();
+        friendOptions.Validate();
+        services.AddSingleton(friendOptions);
+        services.TryAddScoped<IFriendPolicy, DefaultFriendPolicy>();
         services.AddScoped<FriendService>();
         var groupOptions = configuration.GetSection(DefaultGroupPolicyOptions.SectionName).Get<DefaultGroupPolicyOptions>()
             ?? new DefaultGroupPolicyOptions();
@@ -83,6 +90,8 @@ public static class GameplayHostSetup
         // Replace before calling AddGameplayServices (or register your own IGroupPolicy first) for custom limits.
         services.TryAddScoped<IGroupPolicy, DefaultGroupPolicy>();
         services.AddScoped<GroupService>();
+        services.TryAddSingleton<IChatPolicy, DefaultChatPolicy>();
+        services.AddScoped<ChatService>();
         return builder;
     }
 

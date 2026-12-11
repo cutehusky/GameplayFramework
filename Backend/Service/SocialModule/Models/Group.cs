@@ -23,7 +23,6 @@ public class Group
 
     public List<GroupMember> Members { get; set; } = [];
     
-    public required Guid ChatRoomId { get; set; }
     public ChatRoom ChatRoom { get; set; } = null!;
 }
 

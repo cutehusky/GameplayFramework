@@ -17,6 +17,8 @@ namespace Frameworks.Scripts.Core.Profile
         [SerializeField] private Button backButton;
         [SerializeField] private TMP_Text titleLabel;
         [SerializeField] private Button refreshButton;
+        [Tooltip("Optional: opens a direct chat with the player; hidden on the own profile.")]
+        [SerializeField] private Button messageButton;
 
         [Header("Profile card")]
         [SerializeField] private ProfileView profileView;
@@ -55,6 +57,8 @@ namespace Frameworks.Scripts.Core.Profile
             ViewModel.IsOwn.Subscribe(own =>
             {
                 editor.SetActive(own);
+                if (messageButton != null)
+                    messageButton.gameObject.SetActive(!own);
                 titleLabel.text = own ? "Your profile" : "Player profile";
                 nameInput.characterLimit = ViewModel.NameMaxLength;
             }).AddTo(this);
@@ -86,6 +90,8 @@ namespace Frameworks.Scripts.Core.Profile
                 .Subscribe(state =>
                 {
                     refreshButton.interactable = !state.busy;
+                    if (messageButton != null)
+                        messageButton.interactable = !state.busy;
                     saveButton.interactable = !state.busy && state.changed;
                     resetButton.interactable = !state.busy && state.changed;
                     foreach (var option in _avatarOptions)
@@ -96,6 +102,8 @@ namespace Frameworks.Scripts.Core.Profile
 
             backButton.OnClickAsObservable().Subscribe(_ => ViewModel.Back()).AddTo(this);
             refreshButton.OnClickAsObservable().Subscribe(_ => ViewModel.RefreshAsync().Forget()).AddTo(this);
+            if (messageButton != null)
+                messageButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenChatAsync().Forget()).AddTo(this);
             copyIdButton.OnClickAsObservable().Subscribe(_ => ViewModel.CopyPlayerId()).AddTo(this);
             saveButton.OnClickAsObservable().Subscribe(_ => ViewModel.SaveAsync().Forget()).AddTo(this);
             resetButton.OnClickAsObservable().Subscribe(_ => ViewModel.ResetChanges()).AddTo(this);

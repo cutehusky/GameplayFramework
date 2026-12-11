@@ -51,13 +51,14 @@ internal static class PlayerEndpoints
                 PlayerModelLimits.NameMinLength, PlayerModelLimits.NameMaxLength));
         });
 
-        // ?q= is part of a name (at least 2 characters, case-insensitive) or a whole player ID. First 20 active
-        // players by name, without the caller and players blocked either way.
-        group.MapGet("/", async (string? q, ClaimsPrincipal principal, PlayerService playerService,
-            CancellationToken token) =>
+        // ?q= is part of a name (at least 2 characters, case-insensitive) or a whole player ID. Active players by
+        // name, without the caller and players blocked either way. Paged with ?limit=&cursor= (PageView).
+        group.MapGet("/", async (string? q, string? cursor, int? limit, ClaimsPrincipal principal,
+            PlayerService playerService, CancellationToken token) =>
         {
-            var list = await playerService.SearchPlayersAsync(principal.FindFirstValue("sub")!, q, token);
-            return Results.Ok(list.Select(item => item.Player.ToSearchView(item.IsFriend)));
+            var page = await playerService.SearchPlayersAsync(principal.FindFirstValue("sub")!, q, cursor, limit,
+                token);
+            return Results.Ok(page.ToView(item => item.Player.ToSearchView(item.IsFriend)));
         });
 
         // Another player's public profile (name, avatar, background).

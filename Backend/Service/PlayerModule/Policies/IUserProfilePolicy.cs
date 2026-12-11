@@ -15,7 +15,7 @@ public interface IUserProfilePolicy
     IReadOnlyList<string> GetAllBackgrounds(Guid playerId);
 
     // name is already trimmed.
-    bool IsNameValid(string name, out string? error);
+    bool ValidatePlayerName(string name, out string? error);
     // Whether playerId may pick this avatar / profile background.
     bool ValidateAvatar(Guid playerId, string avatarId, out string? error);
     bool ValidateBackground(Guid playerId, string backgroundId, out string? error);

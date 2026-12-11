@@ -13,7 +13,7 @@ public sealed class DefaultUserProfilePolicy(DefaultPlayerAppearanceOptions appe
     public IReadOnlyList<string> GetAllAvatars(Guid playerId) => appearance.Avatars;
     public IReadOnlyList<string> GetAllBackgrounds(Guid playerId) => appearance.Backgrounds;
 
-    public bool IsNameValid(string name, out string? error)
+    public bool ValidatePlayerName(string name, out string? error)
     {
         if (name.Length is < PlayerModelLimits.NameMinLength or > PlayerModelLimits.NameMaxLength)
             error = $"The name must be {PlayerModelLimits.NameMinLength}-{PlayerModelLimits.NameMaxLength} characters.";

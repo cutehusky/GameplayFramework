@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.UI;
 using Frameworks.Scripts.UI;
@@ -35,7 +34,7 @@ namespace Frameworks.Scripts.Core.Social
         [SerializeField] private Button searchButton;
 
         [Header("List")]
-        [SerializeField] private RectTransform listContent;
+        [SerializeField] private PagedListView list;
         [SerializeField] private TMP_Text emptyLabel;
         [SerializeField] private GroupRow rowPrefab;
 
@@ -43,8 +42,6 @@ namespace Frameworks.Scripts.Core.Social
         [SerializeField] private ModalDialog joinDialog;
         [SerializeField] private TMP_InputField joinMessageInput;
         [SerializeField] private Button sendJoinButton;
-
-        private readonly List<ListRow> _rows = new();
 
         protected override void BindPage()
         {
@@ -74,13 +71,14 @@ namespace Frameworks.Scripts.Core.Social
                     ? "No groups found."
                     : "You are not in a group yet. Create one or find one to join.";
             }).AddTo(this);
-            ViewModel.Groups.Subscribe(Render).AddTo(this);
+            ViewModel.Groups.Items.Subscribe(_ => Render()).AddTo(this);
+            ViewModel.Groups.IsLoadingMore.Subscribe(list.SetLoadingMore).AddTo(this);
+            list.NearEnd.Subscribe(_ => ViewModel.LoadMore()).AddTo(this);
             ViewModel.IsBusy.Subscribe(busy =>
             {
                 foreach (var button in new Selectable[] { createButton, mineTab, searchTab, refreshButton, searchButton })
                     button.interactable = !busy;
-                foreach (var row in _rows)
-                    row.SetInteractable(!busy);
+                list.RefreshVisible();
             }).AddTo(this);
 
             backButton.OnClickAsObservable().Subscribe(_ => ViewModel.Back()).AddTo(this);
@@ -106,29 +104,29 @@ namespace Frameworks.Scripts.Core.Social
             searchInput.onSubmit.AddListener(_ => ViewModel.RefreshAsync().Forget());
         }
 
-        private void Render(IReadOnlyList<GroupInfo> groups)
+        private void Render()
         {
-            _rows.Clear();
-            UIUtil.ClearExcept(listContent, emptyLabel.gameObject);
-            SetEmpty(emptyLabel, groups.Count == 0);
-
-            var mine = ViewModel.Tab.CurrentValue == GroupsTab.Mine;
-            foreach (var group in groups)
+            SetEmpty(emptyLabel, ViewModel.Groups.Items.CurrentValue.Count == 0);
+            list.Present(rowPrefab, ViewModel.Groups, (row, group) =>
             {
-                var row = Instantiate(rowPrefab, listContent);
+                row.BeginBind();
+                var mine = ViewModel.Tab.CurrentValue == GroupsTab.Mine;
                 var member = !string.IsNullOrEmpty(group.MyRole);
                 var role = member ? $" · {group.MyRole}" : string.Empty;
                 row.SetContent(group.Name,
                     $"{UIUtil.EscapeRichText(group.Name)}  <size=75%><color=#9AA3B5>{group.MemberCount}/{group.MaxMembers} members{role}</color></size>",
                     UIUtil.EscapeRichText(group.Description));
                 row.JoinButton.gameObject.SetActive(!mine && !member);
+                if (row.ChatButton != null)
+                    row.ChatButton.gameObject.SetActive(member);
                 row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
-                _rows.Add(row);
 
-                var item = group;
-                row.RowButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenGroup(item)).AddTo(row);
-                row.JoinButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenJoin(item)).AddTo(row);
-            }
+                row.RowButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenGroup(group)).AddTo(row.Bindings);
+                row.JoinButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenJoin(group)).AddTo(row.Bindings);
+                if (row.ChatButton != null)
+                    row.ChatButton.OnClickAsObservable()
+                        .Subscribe(_ => ViewModel.OpenGroupChatAsync(group.Id).Forget()).AddTo(row.Bindings);
+            });
         }
     }
 }

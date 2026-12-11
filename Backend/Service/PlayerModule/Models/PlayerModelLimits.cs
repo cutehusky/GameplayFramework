@@ -12,5 +12,4 @@ public static class PlayerModelLimits
     public const int NameColumnMaxLength = 64;
     // Player search: shortest name query and most results returned.
     public const int SearchMinLength = 2;
-    public const int SearchPageSize = 20;
 }

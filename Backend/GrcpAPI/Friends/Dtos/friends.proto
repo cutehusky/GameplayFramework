@@ -12,7 +12,8 @@ service Friends {
   // POST /friends/requests. PERMISSION_DENIED if either player blocked the other;
   // FAILED_PRECONDITION if already friends or a request is pending in either direction.
   rpc SendFriendRequest (SendFriendRequestRequest) returns (SendFriendRequestReply);
-  // GET /friends/requests?direction=&status=.
+  // GET /friends/requests?direction=&status=&sort=. All List* calls are paged with limit and cursor;
+  // keep calling with the reply's next_cursor until it is empty.
   rpc ListFriendRequests (ListFriendRequestsRequest) returns (ListFriendRequestsReply);
   // POST /friends/requests/{id}/accept (receiver only).
   rpc AcceptFriendRequest (FriendRequestIdRequest) returns (google.protobuf.Empty);
@@ -21,14 +22,14 @@ service Friends {
   // POST /friends/requests/{id}/cancel (requester only).
   rpc CancelFriendRequest (FriendRequestIdRequest) returns (google.protobuf.Empty);
 
-  // GET /friends, or GET /players/{player_id}/friends when player_id is set.
+  // GET /friends, or GET /players/{player_id}/friends when player_id is set. See ListFriendsRequest.sort.
   rpc ListFriends (ListFriendsRequest) returns (ListFriendsReply);
   // DELETE /friends/{friend_id}.
   rpc RemoveFriend (RemoveFriendRequest) returns (google.protobuf.Empty);
   // PUT /friends/{friend_id}/note. The caller's private note; the friend never sees it.
   rpc SetFriendNote (SetFriendNoteRequest) returns (google.protobuf.Empty);
 
-  // GET /blocks.
+  // GET /blocks. See ListBlockedPlayersRequest.sort.
   rpc ListBlockedPlayers (ListBlockedPlayersRequest) returns (ListBlockedPlayersReply);
   // POST /blocks. Also removes the friendship and pending requests between the two players.
   rpc BlockPlayer (BlockPlayerRequest) returns (google.protobuf.Empty);
@@ -51,10 +52,18 @@ message ListFriendRequestsRequest {
   string direction = 1;
   // pending (default), accepted, rejected, cancelled or all.
   string status = 2;
+  // newest (default) or oldest.
+  string sort = 5;
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 3;
+  // Empty for the first page, otherwise next_cursor of the previous reply.
+  string cursor = 4;
 }
 
 message ListFriendRequestsReply {
   repeated FriendRequestInfo requests = 1;
+  // Pass as cursor to get the next page; empty on the last page.
+  string next_cursor = 2;
 }
 
 message FriendRequestIdRequest {
@@ -80,10 +89,18 @@ message FriendRequestInfo {
 message ListFriendsRequest {
   // Empty for the caller's own friends; otherwise another player's ID.
   string player_id = 1;
+  // name (default) or recent (most recently befriended first).
+  string sort = 4;
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 2;
+  // Empty for the first page, otherwise next_cursor of the previous reply.
+  string cursor = 3;
 }
 
 message ListFriendsReply {
   repeated FriendInfo friends = 1;
+  // Pass as cursor to get the next page; empty on the last page.
+  string next_cursor = 2;
 }
 
 message FriendInfo {
@@ -105,10 +122,19 @@ message SetFriendNoteRequest {
   string note = 2;
 }
 
-message ListBlockedPlayersRequest {}
+message ListBlockedPlayersRequest {
+  // recent (most recently blocked first, default) or name.
+  string sort = 3;
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 1;
+  // Empty for the first page, otherwise next_cursor of the previous reply.
+  string cursor = 2;
+}
 
 message ListBlockedPlayersReply {
   repeated BlockedPlayerInfo players = 1;
+  // Pass as cursor to get the next page; empty on the last page.
+  string next_cursor = 2;
 }
 
 message BlockedPlayerInfo {

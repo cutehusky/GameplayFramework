@@ -6,6 +6,7 @@ using Service.SocialModule.Models;
 using GrcpAPI.Groups.Dtos;
 using GrcpAPI.Groups.Views;
 using GrcpAPI.Services;
+using Service.Shared;
 using Service.SocialModule.Services;
 
 namespace GrcpAPI.Groups;
@@ -28,28 +29,31 @@ public sealed class GroupsGrpcService(GroupService groups, PlayerService players
 
     public override async Task<GroupList> SearchGroups(SearchGroupsRequest request, ServerCallContext context)
     {
-        var list = await groups.SearchGroupsAsync(await PlayerIdAsync(context), request.Query,
-            context.CancellationToken);
-        var reply = new GroupList();
-        reply.Groups.AddRange(list.Select(item =>
+        var sort = SortOrder.Parse<GroupSearchSort>(request.Sort);
+        var page = await groups.SearchGroupsAsync(await PlayerIdAsync(context), request.Query, sort,
+            request.Cursor, request.Limit, context.CancellationToken);
+        var reply = new GroupList { NextCursor = page.NextCursor ?? string.Empty };
+        reply.Groups.AddRange(page.Items.Select(item =>
             item.Group.ToInfo(item.MemberCount, groups.MaxMembersPerGroup, item.MyRole)));
         return reply;
     }
 
     public override async Task<GroupList> ListMyGroups(ListMyGroupsRequest request, ServerCallContext context)
     {
-        var list = await groups.GetMyGroupsAsync(await PlayerIdAsync(context), context.CancellationToken);
-        var reply = new GroupList();
-        reply.Groups.AddRange(list.Select(item => item.Group.ToInfo(item.MemberCount, groups.MaxMembersPerGroup, item.Role)));
+        var sort = SortOrder.Parse<MyGroupSort>(request.Sort);
+        var page = await groups.GetMyGroupsAsync(await PlayerIdAsync(context), sort, request.Cursor, request.Limit,
+            context.CancellationToken);
+        var reply = new GroupList { NextCursor = page.NextCursor ?? string.Empty };
+        reply.Groups.AddRange(page.Items.Select(item => item.Group.ToInfo(item.MemberCount, groups.MaxMembersPerGroup, item.Role)));
         return reply;
     }
 
     public override async Task<GroupInfo> GetGroup(GroupIdRequest request, ServerCallContext context)
     {
         var groupId = GrpcCalls.ParseId(request.GroupId, "group_id");
-        await PlayerIdAsync(context);
-        var (group, count) = await groups.GetGroupAsync(groupId, context.CancellationToken);
-        return group.ToInfo(count, groups.MaxMembersPerGroup);
+        var playerId = await PlayerIdAsync(context);
+        var (group, count, myRole) = await groups.GetGroupAsync(groupId, playerId, context.CancellationToken);
+        return group.ToInfo(count, groups.MaxMembersPerGroup, myRole);
     }
 
     public override async Task<RolesReply> GetRoles(GetRolesRequest request, ServerCallContext context)
@@ -88,13 +92,15 @@ public sealed class GroupsGrpcService(GroupService groups, PlayerService players
 
     // ---- Members ----
 
-    public override async Task<MemberList> ListMembers(GroupIdRequest request, ServerCallContext context)
+    public override async Task<MemberList> ListMembers(ListMembersRequest request, ServerCallContext context)
     {
         var groupId = GrpcCalls.ParseId(request.GroupId, "group_id");
         await PlayerIdAsync(context);
-        var members = await groups.GetMembersAsync(groupId, context.CancellationToken);
-        var reply = new MemberList();
-        reply.Members.AddRange(members.Select(member => member.ToInfo()));
+        var sort = SortOrder.Parse<MemberSort>(request.Sort);
+        var page = await groups.GetMembersAsync(groupId, sort, request.Cursor, request.Limit,
+            context.CancellationToken);
+        var reply = new MemberList { NextCursor = page.NextCursor ?? string.Empty };
+        reply.Members.AddRange(page.Items.Select(member => member.ToInfo()));
         return reply;
     }
 
@@ -143,17 +149,19 @@ public sealed class GroupsGrpcService(GroupService groups, PlayerService players
         return new InviteReply { InvitationId = invitationId.ToString("D") };
     }
 
-    public override async Task<InvitationList> ListGroupInvitations(GroupIdRequest request, ServerCallContext context)
+    public override async Task<InvitationList> ListGroupInvitations(ListGroupInvitationsRequest request,
+        ServerCallContext context)
     {
         var groupId = GrpcCalls.ParseId(request.GroupId, "group_id");
-        var list = await groups.GetGroupInvitationsAsync(await PlayerIdAsync(context), groupId,
-            context.CancellationToken);
-        return list.ToReply();
+        var page = await groups.GetGroupInvitationsAsync(await PlayerIdAsync(context), groupId, request.Cursor,
+            request.Limit, context.CancellationToken);
+        return page.ToReply();
     }
 
     public override async Task<InvitationList> ListMyInvitations(ListMyInvitationsRequest request,
         ServerCallContext context) =>
-        (await groups.GetMyInvitationsAsync(await PlayerIdAsync(context), context.CancellationToken)).ToReply();
+        (await groups.GetMyInvitationsAsync(await PlayerIdAsync(context), request.Cursor, request.Limit,
+            context.CancellationToken)).ToReply();
 
     public override async Task<Empty> AcceptInvitation(InvitationIdRequest request, ServerCallContext context)
     {
@@ -186,16 +194,18 @@ public sealed class GroupsGrpcService(GroupService groups, PlayerService players
         return new RequestToJoinReply { RequestId = requestId.ToString("D") };
     }
 
-    public override async Task<JoinRequestList> ListGroupJoinRequests(GroupIdRequest request, ServerCallContext context)
+    public override async Task<JoinRequestList> ListGroupJoinRequests(ListGroupJoinRequestsRequest request,
+        ServerCallContext context)
     {
         var groupId = GrpcCalls.ParseId(request.GroupId, "group_id");
-        return (await groups.GetGroupJoinRequestsAsync(await PlayerIdAsync(context), groupId,
-            context.CancellationToken)).ToReply();
+        return (await groups.GetGroupJoinRequestsAsync(await PlayerIdAsync(context), groupId, request.Cursor,
+            request.Limit, context.CancellationToken)).ToReply();
     }
 
     public override async Task<JoinRequestList> ListMyJoinRequests(ListMyJoinRequestsRequest request,
         ServerCallContext context) =>
-        (await groups.GetMyJoinRequestsAsync(await PlayerIdAsync(context), context.CancellationToken)).ToReply();
+        (await groups.GetMyJoinRequestsAsync(await PlayerIdAsync(context), request.Cursor, request.Limit,
+            context.CancellationToken)).ToReply();
 
     public override async Task<Empty> AcceptJoinRequest(JoinRequestIdRequest request, ServerCallContext context)
     {

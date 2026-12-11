@@ -1,6 +1,7 @@
 using Frameworks.Scripts.UI;
 using R3;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace Frameworks.Scripts.Core.UI
 {
@@ -16,6 +17,10 @@ namespace Frameworks.Scripts.Core.UI
         [SerializeField] private CanvasGroup dimWhileLoading;
         [SerializeField, Range(0f, 1f)] private float dimmedAlpha = 0.35f;
 
+        [Header("Sort")]
+        [Tooltip("Optional: shows \"Sort: …\" and moves the list to its next sort order on each tap; hidden when the list on show can't be sorted.")]
+        [SerializeField] private Button sortButton;
+
         private GameObject _emptyLabel;
         private bool _isEmpty;
 
@@ -24,6 +29,16 @@ namespace Frameworks.Scripts.Core.UI
             if (loadingIndicator != null)
                 loadingIndicator.Hide();
             BindPage();
+            if (sortButton != null)
+            {
+                ViewModel.SortLabel.Subscribe(label =>
+                {
+                    sortButton.gameObject.SetActive(!string.IsNullOrEmpty(label));
+                    sortButton.SetText(label ?? string.Empty);
+                }).AddTo(this);
+                ViewModel.IsBusy.Subscribe(busy => sortButton.interactable = !busy).AddTo(this);
+                sortButton.OnClickAsObservable().Subscribe(_ => ViewModel.NextSort()).AddTo(this);
+            }
             ViewModel.IsLoading.Subscribe(loading =>
             {
                 if (loadingIndicator != null)

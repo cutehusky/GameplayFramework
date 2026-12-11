@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.UI;
 using Frameworks.Scripts.UI;
@@ -23,12 +22,11 @@ namespace Frameworks.Scripts.Core.Social
         [SerializeField] private Button requestsTab;
 
         [Header("List")]
-        [SerializeField] private RectTransform listContent;
+        [SerializeField] private PagedListView list;
         [SerializeField] private TMP_Text emptyLabel;
         [SerializeField] private GroupInvitationRow invitationRowPrefab;
         [SerializeField] private GroupJoinRequestRow joinRequestRowPrefab;
 
-        private readonly List<ListRow> _rows = new();
         private bool _bound;
 
         protected override void BindPage()
@@ -39,15 +37,17 @@ namespace Frameworks.Scripts.Core.Social
                 UIUtil.SetTabSelected(requestsTab, tab == GroupInboxTab.JoinRequests);
                 Render();
             }).AddTo(this);
-            ViewModel.Invitations.Subscribe(_ => Render()).AddTo(this);
-            ViewModel.JoinRequests.Subscribe(_ => Render()).AddTo(this);
+            ViewModel.Invitations.Items.Subscribe(_ => RenderIf(GroupInboxTab.Invitations)).AddTo(this);
+            ViewModel.JoinRequests.Items.Subscribe(_ => RenderIf(GroupInboxTab.JoinRequests)).AddTo(this);
+            ViewModel.Invitations.IsLoadingMore.Subscribe(_ => UpdateLoadingMore()).AddTo(this);
+            ViewModel.JoinRequests.IsLoadingMore.Subscribe(_ => UpdateLoadingMore()).AddTo(this);
+            list.NearEnd.Subscribe(_ => ViewModel.LoadMore()).AddTo(this);
             ViewModel.IsBusy.Subscribe(busy =>
             {
                 refreshButton.interactable = !busy;
                 invitationsTab.interactable = !busy;
                 requestsTab.interactable = !busy;
-                foreach (var row in _rows)
-                    row.SetInteractable(!busy);
+                list.RefreshVisible();
             }).AddTo(this);
 
             backButton.OnClickAsObservable().Subscribe(_ => ViewModel.Back()).AddTo(this);
@@ -60,61 +60,67 @@ namespace Frameworks.Scripts.Core.Social
             Render();
         }
 
+        private void RenderIf(GroupInboxTab tab)
+        {
+            if (ViewModel.Tab.CurrentValue == tab)
+                Render();
+        }
+
         private void Render()
         {
             if (!_bound)
                 return;
-            _rows.Clear();
-            UIUtil.ClearExcept(listContent, emptyLabel.gameObject);
             if (ViewModel.Tab.CurrentValue == GroupInboxTab.Invitations)
-                RenderInvitations(ViewModel.Invitations.CurrentValue);
+                RenderInvitations();
             else
-                RenderJoinRequests(ViewModel.JoinRequests.CurrentValue);
+                RenderJoinRequests();
+            UpdateLoadingMore();
         }
 
-        private void RenderInvitations(IReadOnlyList<GroupInvitationInfo> invitations)
+        private void UpdateLoadingMore() => list.SetLoadingMore(ViewModel.Tab.CurrentValue == GroupInboxTab.Invitations
+            ? ViewModel.Invitations.IsLoadingMore.CurrentValue
+            : ViewModel.JoinRequests.IsLoadingMore.CurrentValue);
+
+        private void RenderInvitations()
         {
             emptyLabel.text = "No pending group invitations.";
-            SetEmpty(emptyLabel, invitations.Count == 0);
-            foreach (var invitation in invitations)
+            SetEmpty(emptyLabel, ViewModel.Invitations.Items.CurrentValue.Count == 0);
+            list.Present(invitationRowPrefab, ViewModel.Invitations, (row, invitation) =>
             {
-                var row = AddRow(invitationRowPrefab);
+                row.BeginBind();
                 row.SetContent(invitation.GroupName,
                     $"{UIUtil.EscapeRichText(invitation.GroupName)}  <size=75%><b><color=#FFBD74>as {invitation.Role}</color></b></size>",
                     $"from {UIUtil.EscapeRichText(invitation.InviterName)} · {Date(invitation.CreatedAt)}{Quote(invitation.Message)}");
                 row.WithdrawButton.gameObject.SetActive(false);
+                row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
 
-                var item = invitation;
-                row.ViewButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenGroup(item.GroupId)).AddTo(row);
-                row.AcceptButton.OnClickAsObservable().Subscribe(_ => ViewModel.AcceptAsync(item).Forget()).AddTo(row);
-                row.DeclineButton.OnClickAsObservable().Subscribe(_ => ViewModel.RejectAsync(item).Forget()).AddTo(row);
-            }
+                row.ViewButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenGroup(invitation.GroupId))
+                    .AddTo(row.Bindings);
+                row.AcceptButton.OnClickAsObservable().Subscribe(_ => ViewModel.AcceptAsync(invitation).Forget())
+                    .AddTo(row.Bindings);
+                row.DeclineButton.OnClickAsObservable().Subscribe(_ => ViewModel.RejectAsync(invitation).Forget())
+                    .AddTo(row.Bindings);
+            });
         }
 
-        private void RenderJoinRequests(IReadOnlyList<GroupJoinRequestInfo> requests)
+        private void RenderJoinRequests()
         {
             emptyLabel.text = "You have no pending join requests.";
-            SetEmpty(emptyLabel, requests.Count == 0);
-            foreach (var request in requests)
+            SetEmpty(emptyLabel, ViewModel.JoinRequests.Items.CurrentValue.Count == 0);
+            list.Present(joinRequestRowPrefab, ViewModel.JoinRequests, (row, request) =>
             {
-                var row = AddRow(joinRequestRowPrefab);
+                row.BeginBind();
                 row.SetContent(request.GroupName, UIUtil.EscapeRichText(request.GroupName),
                     $"sent {Date(request.CreatedAt)}{Quote(request.Message)}");
                 row.AcceptButton.gameObject.SetActive(false);
                 row.RejectButton.gameObject.SetActive(false);
+                row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
 
-                var item = request;
-                row.ViewButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenGroup(item.GroupId)).AddTo(row);
-                row.CancelButton.OnClickAsObservable().Subscribe(_ => ViewModel.CancelAsync(item).Forget()).AddTo(row);
-            }
-        }
-
-        private TRow AddRow<TRow>(TRow prefab) where TRow : ListRow
-        {
-            var row = Instantiate(prefab, listContent);
-            row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
-            _rows.Add(row);
-            return row;
+                row.ViewButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenGroup(request.GroupId))
+                    .AddTo(row.Bindings);
+                row.CancelButton.OnClickAsObservable().Subscribe(_ => ViewModel.CancelAsync(request).Forget())
+                    .AddTo(row.Bindings);
+            });
         }
 
         private static string Date(long unixMs) =>

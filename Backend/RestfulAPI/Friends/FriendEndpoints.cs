@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Service.PlayerModule.Services;
+using Service.Shared;
 using Service.SocialModule.Services;
 using RestfulAPI.Friends.Dtos;
 using RestfulAPI.Friends.Views;
@@ -26,14 +27,17 @@ internal static class FriendEndpoints
         });
 
         // ?direction=received|sent (default received), ?status=pending|accepted|rejected|cancelled|all (default pending).
+        // ?sort=newest (default) or oldest; ?limit=&cursor= page it (PageView).
         friends.MapGet("/requests", async (ClaimsPrincipal principal, string? direction, string? status,
-            PlayerService playerService, FriendService friendService, CancellationToken token) =>
+            string? sort, string? cursor, int? limit, PlayerService playerService, FriendService friendService,
+            CancellationToken token) =>
         {
             var filter = FriendQuery.ParseFilter(status);
             var dir = FriendQuery.ParseDirection(direction);
+            var order = SortOrder.Parse<FriendRequestSort>(sort);
             var playerId = await PlayerIdAsync(principal, playerService, token);
-            var requests = await friendService.GetFriendRequestsAsync(playerId, filter, dir, token);
-            return Results.Ok(requests.Select(request => request.ToView()));
+            var page = await friendService.GetSelfFriendRequestsAsync(playerId, filter, dir, order, cursor, limit, token);
+            return Results.Ok(page.ToView(request => request.ToView()));
         });
 
         friends.MapPost("/requests/{requestId:guid}/accept", async (ClaimsPrincipal principal, Guid requestId,
@@ -60,13 +64,14 @@ internal static class FriendEndpoints
             return Results.NoContent();
         });
 
-        // Friends.
-        friends.MapGet("/", async (ClaimsPrincipal principal,
+        // Friends; ?sort=name (default) or recent (most recently befriended first); ?limit=&cursor= page it.
+        friends.MapGet("/", async (ClaimsPrincipal principal, string? sort, string? cursor, int? limit,
             PlayerService playerService, FriendService friendService, CancellationToken token) =>
         {
+            var order = SortOrder.Parse<FriendSort>(sort);
             var playerId = await PlayerIdAsync(principal, playerService, token);
-            var list = await friendService.GetFriendsAsync(playerId, token);
-            return Results.Ok(list.Select(friend => friend.ToView(playerId, withOwnerNote: true)));
+            var page = await friendService.GetSelfFriendsAsync(playerId, order, cursor, limit, token);
+            return Results.Ok(page.ToView(friend => friend.ToView(playerId, withOwnerNote: true)));
         });
 
         friends.MapDelete("/{friendId:guid}", async (ClaimsPrincipal principal, Guid friendId,
@@ -86,22 +91,27 @@ internal static class FriendEndpoints
             return Results.NoContent();
         });
 
-        // Another player's friends; 403 if either side has blocked the other.
+        // Another player's friends (?sort= as for /friends); 403 if either side has blocked the other. Paged.
         players.MapGet("/{targetId:guid}/friends", async (ClaimsPrincipal principal, Guid targetId,
-            PlayerService playerService, FriendService friendService, CancellationToken token) =>
+            string? sort, string? cursor, int? limit, PlayerService playerService, FriendService friendService,
+            CancellationToken token) =>
         {
+            var order = SortOrder.Parse<FriendSort>(sort);
             var playerId = await PlayerIdAsync(principal, playerService, token);
-            var list = await friendService.GetFriendsByPlayerIdAsync(playerId, targetId, token);
-            return Results.Ok(list.Select(friend => friend.ToView(targetId, withOwnerNote: false)));
+            var page = await friendService.GetFriendsByPlayerIdAsync(playerId, targetId, order, cursor, limit,
+                token);
+            return Results.Ok(page.ToView(friend => friend.ToView(targetId, withOwnerNote: false)));
         });
 
         // Blocks. Blocking also removes the friendship and any pending request between the two players.
-        blocks.MapGet("/", async (ClaimsPrincipal principal,
+        // ?sort=recent (most recently blocked first, default) or name. Paged (PageView).
+        blocks.MapGet("/", async (ClaimsPrincipal principal, string? sort, string? cursor, int? limit,
             PlayerService playerService, FriendService friendService, CancellationToken token) =>
         {
+            var order = SortOrder.Parse<BlockSort>(sort);
             var playerId = await PlayerIdAsync(principal, playerService, token);
-            var list = await friendService.GetBlacklistAsync(playerId, token);
-            return Results.Ok(list.Select(entry => entry.ToView()));
+            var page = await friendService.GetBlacklistAsync(playerId, order, cursor, limit, token);
+            return Results.Ok(page.ToView(entry => entry.ToView()));
         });
 
         blocks.MapPost("/", async (ClaimsPrincipal principal, BlockBody body,

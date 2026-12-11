@@ -23,6 +23,8 @@ namespace Frameworks.Scripts.Core.Home
         [Header("Navigation")]
         [FormerlySerializedAs("friendsButton")] [SerializeField] private Button socialButton;
         [SerializeField] private Button groupsButton;
+        [Tooltip("Optional: opens the chat list.")]
+        [SerializeField] private Button chatsButton;
         [SerializeField] private Button logoutButton;
 
         protected override void BindPage()
@@ -42,6 +44,8 @@ namespace Frameworks.Scripts.Core.Home
             editProfileButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenProfile()).AddTo(this);
             socialButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenSocial()).AddTo(this);
             groupsButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenGroups()).AddTo(this);
+            if (chatsButton != null)
+                chatsButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenChats()).AddTo(this);
             logoutButton.OnClickAsObservable().Subscribe(_ =>
             {
                 logoutButton.interactable = false;

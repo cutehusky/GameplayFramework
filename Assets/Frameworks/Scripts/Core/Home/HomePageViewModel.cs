@@ -66,6 +66,8 @@ namespace Frameworks.Scripts.Core.Home
 
         public void OpenGroups() => UIManager.Instance.ShowPage<GroupsPage>();
 
+        public void OpenChats() => UIManager.Instance.ShowPage<Chat.ChatsPage>();
+
         public async UniTask LogoutAsync()
         {
             AuthService.Instance.Logout();

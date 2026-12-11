@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.Profile;
 using Frameworks.Scripts.Core.UI;
@@ -30,7 +29,7 @@ namespace Frameworks.Scripts.Core.Social
         [SerializeField] private Button searchButton;
 
         [Header("List")]
-        [SerializeField] private RectTransform listContent;
+        [SerializeField] private PagedListView list;
         [SerializeField] private TMP_Text emptyLabel;
         [SerializeField] private FriendRow friendRowPrefab;
         [SerializeField] private PlayerSearchRow playerRowPrefab;
@@ -47,7 +46,6 @@ namespace Frameworks.Scripts.Core.Social
         [SerializeField] private Button saveNoteButton;
         [SerializeField] private Button cancelNoteButton;
 
-        private readonly List<ListRow> _rows = new();
         private bool _bound;
 
         protected override void BindPage()
@@ -69,8 +67,11 @@ namespace Frameworks.Scripts.Core.Social
                     searchInput.ActivateInputField();
                 Render();
             }).AddTo(this);
-            ViewModel.Friends.Subscribe(_ => RenderIf(SocialTab.Friends)).AddTo(this);
-            ViewModel.SearchResults.Subscribe(_ => RenderIf(SocialTab.FindPlayers)).AddTo(this);
+            ViewModel.Friends.Items.Subscribe(_ => RenderIf(SocialTab.Friends)).AddTo(this);
+            ViewModel.SearchResults.Items.Subscribe(_ => RenderIf(SocialTab.FindPlayers)).AddTo(this);
+            ViewModel.Friends.IsLoadingMore.Subscribe(_ => UpdateLoadingMore()).AddTo(this);
+            ViewModel.SearchResults.IsLoadingMore.Subscribe(_ => UpdateLoadingMore()).AddTo(this);
+            list.NearEnd.Subscribe(_ => ViewModel.LoadMore()).AddTo(this);
             ViewModel.IsBusy.Subscribe(busy =>
             {
                 foreach (var button in new Selectable[]
@@ -78,8 +79,7 @@ namespace Frameworks.Scripts.Core.Social
                              refreshButton, searchButton, sendButton, saveNoteButton, friendsTab, findTab
                          })
                     button.interactable = !busy;
-                foreach (var row in _rows)
-                    row.SetInteractable(!busy);
+                list.RefreshVisible();
             }).AddTo(this);
 
             noteDialog.Bind(ViewModel.CancelEditNote, this);
@@ -129,59 +129,66 @@ namespace Frameworks.Scripts.Core.Social
             // The subscriptions above fire while Bind is still wiring; render once everything is bound.
             if (!_bound)
                 return;
-            _rows.Clear();
-            UIUtil.ClearExcept(listContent, emptyLabel.gameObject);
             if (ViewModel.Tab.CurrentValue == SocialTab.Friends)
-                RenderFriends(ViewModel.Friends.CurrentValue);
+                RenderFriends();
             else
-                RenderSearch(ViewModel.SearchResults.CurrentValue);
+                RenderSearch();
+            UpdateLoadingMore();
         }
 
-        private void RenderFriends(IReadOnlyList<FriendInfo> friends)
+        private void UpdateLoadingMore() => list.SetLoadingMore(ViewModel.Tab.CurrentValue == SocialTab.Friends
+            ? ViewModel.Friends.IsLoadingMore.CurrentValue
+            : ViewModel.SearchResults.IsLoadingMore.CurrentValue);
+
+        private void RenderFriends()
         {
             emptyLabel.text = "No friends yet. Find players to add some.";
-            SetEmpty(emptyLabel, friends.Count == 0);
-            foreach (var friend in friends)
+            SetEmpty(emptyLabel, ViewModel.Friends.Items.CurrentValue.Count == 0);
+            list.Present(friendRowPrefab, ViewModel.Friends, (row, friend) =>
             {
-                var row = Instantiate(friendRowPrefab, listContent);
+                row.BeginBind();
                 var hasNote = !string.IsNullOrEmpty(friend.Note);
                 var name = SocialPageViewModel.DisplayName(friend);
                 row.SetContent(name, UIUtil.EscapeRichText(name),
                     friend.PlayerId + (hasNote ? $"\n<i>Note: {UIUtil.EscapeRichText(friend.Note)}</i>" : string.Empty));
                 row.NoteButton.SetText(hasNote ? "Edit note" : "Add note");
                 row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
-                _rows.Add(row);
 
-                var item = friend;
-                row.OnAvatarClick(() => ViewModel.OpenProfile(item.PlayerId));
-                row.NoteButton.OnClickAsObservable().Subscribe(_ => ViewModel.BeginEditNote(item)).AddTo(row);
-                row.RemoveButton.OnClickAsObservable().Subscribe(_ => ViewModel.RemoveAsync(item).Forget()).AddTo(row);
-                row.BlockButton.OnClickAsObservable().Subscribe(_ => ViewModel.BlockAsync(item).Forget()).AddTo(row);
-            }
+                row.OnAvatarClick(() => ViewModel.OpenProfile(friend.PlayerId));
+                if (row.ChatButton != null)
+                    row.ChatButton.OnClickAsObservable()
+                        .Subscribe(_ => ViewModel.OpenDirectChatAsync(friend.PlayerId).Forget()).AddTo(row.Bindings);
+                row.NoteButton.OnClickAsObservable().Subscribe(_ => ViewModel.BeginEditNote(friend)).AddTo(row.Bindings);
+                row.RemoveButton.OnClickAsObservable().Subscribe(_ => ViewModel.RemoveAsync(friend).Forget())
+                    .AddTo(row.Bindings);
+                row.BlockButton.OnClickAsObservable().Subscribe(_ => ViewModel.BlockAsync(friend).Forget())
+                    .AddTo(row.Bindings);
+            });
         }
 
-        private void RenderSearch(IReadOnlyList<PlayerSearchResult> players)
+        private void RenderSearch()
         {
             emptyLabel.text = ViewModel.HasSearched.CurrentValue
                 ? "No players found."
                 : "Search by name, or paste a player ID.";
-            SetEmpty(emptyLabel, players.Count == 0);
-            foreach (var player in players)
+            SetEmpty(emptyLabel, ViewModel.SearchResults.Items.CurrentValue.Count == 0);
+            list.Present(playerRowPrefab, ViewModel.SearchResults, (row, player) =>
             {
-                var row = Instantiate(playerRowPrefab, listContent);
+                row.BeginBind();
                 var requested = ViewModel.IsRequested(player);
                 var tag = player.IsFriend ? "Friend" : requested ? "Request sent" : null;
                 var tagText = tag == null ? string.Empty : $"  <size=75%><b><color=#FFBD74>{tag}</color></b></size>";
                 row.SetContent(player.Name, UIUtil.EscapeRichText(player.Name) + tagText, player.Id);
                 row.AddFriendButton.gameObject.SetActive(tag == null);
                 row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
-                _rows.Add(row);
 
-                var item = player;
-                row.RowButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenProfile(item.Id)).AddTo(row);
-                row.OnAvatarClick(() => ViewModel.OpenProfile(item.Id));
-                row.AddFriendButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenAdd(item)).AddTo(row);
-            }
+                row.RowButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenProfile(player.Id)).AddTo(row.Bindings);
+                row.OnAvatarClick(() => ViewModel.OpenProfile(player.Id));
+                row.AddFriendButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenAdd(player)).AddTo(row.Bindings);
+                if (row.ChatButton != null)
+                    row.ChatButton.OnClickAsObservable()
+                        .Subscribe(_ => ViewModel.OpenDirectChatAsync(player.Id).Forget()).AddTo(row.Bindings);
+            });
         }
     }
 }

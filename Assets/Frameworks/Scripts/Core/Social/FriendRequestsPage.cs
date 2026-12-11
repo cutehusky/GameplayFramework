@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.UI;
 using Frameworks.Scripts.UI;
@@ -22,11 +21,9 @@ namespace Frameworks.Scripts.Core.Social
         [SerializeField] private Button sentTab;
 
         [Header("List")]
-        [SerializeField] private RectTransform listContent;
+        [SerializeField] private PagedListView list;
         [SerializeField] private TMP_Text emptyLabel;
         [SerializeField] private FriendRequestRow rowPrefab;
-
-        private readonly List<ListRow> _rows = new();
 
         protected override void BindPage()
         {
@@ -37,14 +34,15 @@ namespace Frameworks.Scripts.Core.Social
                 UIUtil.SetTabSelected(sentTab, !received);
                 emptyLabel.text = received ? "No pending requests." : "You have no pending sent requests.";
             }).AddTo(this);
-            ViewModel.Requests.Subscribe(Render).AddTo(this);
+            ViewModel.Requests.Items.Subscribe(_ => Render()).AddTo(this);
+            ViewModel.Requests.IsLoadingMore.Subscribe(list.SetLoadingMore).AddTo(this);
+            list.NearEnd.Subscribe(_ => ViewModel.LoadMore()).AddTo(this);
             ViewModel.IsBusy.Subscribe(busy =>
             {
                 refreshButton.interactable = !busy;
                 receivedTab.interactable = !busy;
                 sentTab.interactable = !busy;
-                foreach (var row in _rows)
-                    row.SetInteractable(!busy);
+                list.RefreshVisible();
             }).AddTo(this);
 
             backButton.OnClickAsObservable().Subscribe(_ => ViewModel.Back()).AddTo(this);
@@ -55,16 +53,13 @@ namespace Frameworks.Scripts.Core.Social
                 .Subscribe(_ => ViewModel.ShowDirection(FriendRequestDirection.Sent)).AddTo(this);
         }
 
-        private void Render(IReadOnlyList<FriendRequestInfo> requests)
+        private void Render()
         {
-            _rows.Clear();
-            UIUtil.ClearExcept(listContent, emptyLabel.gameObject);
-            SetEmpty(emptyLabel, requests.Count == 0);
-
-            var received = ViewModel.Direction.CurrentValue == FriendRequestDirection.Received;
-            foreach (var request in requests)
+            SetEmpty(emptyLabel, ViewModel.Requests.Items.CurrentValue.Count == 0);
+            list.Present(rowPrefab, ViewModel.Requests, (row, request) =>
             {
-                var row = Instantiate(rowPrefab, listContent);
+                row.BeginBind();
+                var received = ViewModel.Direction.CurrentValue == FriendRequestDirection.Received;
                 var name = ViewModel.OtherName(request);
                 var sent = DateTimeOffset.FromUnixTimeMilliseconds(request.CreatedAt).LocalDateTime;
                 row.SetContent(name,
@@ -77,14 +72,15 @@ namespace Frameworks.Scripts.Core.Social
                 row.RejectButton.gameObject.SetActive(received);
                 row.CancelButton.gameObject.SetActive(!received);
                 row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
-                _rows.Add(row);
 
-                var item = request;
-                row.OnAvatarClick(() => ViewModel.OpenProfile(ViewModel.OtherId(item)));
-                row.AcceptButton.OnClickAsObservable().Subscribe(_ => ViewModel.AcceptAsync(item).Forget()).AddTo(row);
-                row.RejectButton.OnClickAsObservable().Subscribe(_ => ViewModel.RejectAsync(item).Forget()).AddTo(row);
-                row.CancelButton.OnClickAsObservable().Subscribe(_ => ViewModel.CancelAsync(item).Forget()).AddTo(row);
-            }
+                row.OnAvatarClick(() => ViewModel.OpenProfile(ViewModel.OtherId(request)));
+                row.AcceptButton.OnClickAsObservable().Subscribe(_ => ViewModel.AcceptAsync(request).Forget())
+                    .AddTo(row.Bindings);
+                row.RejectButton.OnClickAsObservable().Subscribe(_ => ViewModel.RejectAsync(request).Forget())
+                    .AddTo(row.Bindings);
+                row.CancelButton.OnClickAsObservable().Subscribe(_ => ViewModel.CancelAsync(request).Forget())
+                    .AddTo(row.Bindings);
+            });
         }
     }
 }

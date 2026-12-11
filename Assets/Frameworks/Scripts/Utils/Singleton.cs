@@ -172,11 +172,24 @@ namespace Frameworks.Scripts.Utils
                 if (_instance == null)
                 {
                     _instance = (T)this;
+                    OnInstanceInitialize();
                     DontDestroyOnLoad(gameObject);
                 }
                 else if (_instance != this)
                 {
                     Destroy(gameObject); // remove duplicate instances
+                }
+            }
+        }
+        
+        public virtual void OnDestroy()
+        {
+            lock (Lock)
+            {
+                if (_instance == this)
+                {
+                    OnInstanceDestroy();
+                    _instance = null; // clear the instance reference when the singleton is destroyed
                 }
             }
         }

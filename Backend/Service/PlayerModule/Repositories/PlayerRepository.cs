@@ -213,7 +213,7 @@ public sealed class PlayerRepository(
             })
             .SubQueryHint(PostgreSQLHints.ForShare), cancellationToken);
     }
-
+    
     // Key selector "() => new Player { AuthId = authId }" for InsertOrUpdateAsync. Built by hand because
     // C# rejects an object initializer that leaves Player's other required members unset.
     // The value is read from a closure object so linq2db sends it as a query parameter.

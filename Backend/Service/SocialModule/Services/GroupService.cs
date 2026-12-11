@@ -1,4 +1,5 @@
-﻿using Microsoft.EntityFrameworkCore;
+﻿using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Service.ChatModule.Models;
 using Service.PlayerModule.Models;
@@ -47,11 +48,6 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         await policy.CheckCreateGroupAsync(playerId, token);
 
         var now = DateTime.UtcNow;
-        var chatRoom = new ChatRoom
-        {
-            Id = Guid.CreateVersion7(),
-            Name = $"Group chat {name}",
-        };
         var group = new Group
         {
             Id = Guid.CreateVersion7(),
@@ -60,9 +56,14 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             OwnerId = playerId,
             CreatedAt = now,
             Visibility = visibility,
-            ChatRoomId = chatRoom.Id,
-            // Inserted together with the group.
-            ChatRoom = chatRoom,
+        };
+        var chatRoom = new ChatRoom
+        {
+            Id = Guid.CreateVersion7(),
+            Type = ChatRoomType.Group,
+            GroupId = group.Id,
+            CreatedAt = now,
+            LastActivityAt = now,
         };
         group.Members.Add(new GroupMember
         {
@@ -72,27 +73,40 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             JoinedAt = now,
         });
         db.Groups.Add(group);
+        db.ChatRooms.Add(chatRoom);
         await db.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
         return group.Id;
     }
 
-    public async Task<(Group Group, int MemberCount)> GetGroupAsync(Guid groupId, CancellationToken token)
+    // MyRole: playerId's role in the group, null when they are not a member.
+    public async Task<(Group Group, int MemberCount, string? MyRole)> GetGroupAsync(Guid groupId, Guid playerId,
+        CancellationToken token)
     {
         var result = await db.Groups.AsNoTracking()
             .Where(g => g.Id == groupId)
-            .Select(g => new { Group = g, g.Owner, Count = g.Members.Count })
+            .Select(g => new
+            {
+                Group = g, g.Owner, ChatRoomId = (Guid?)g.ChatRoom.Id, Count = g.Members.Count,
+                MyRole = g.Members.Where(m => m.PlayerId == playerId).Select(m => m.Role).FirstOrDefault(),
+            })
             .FirstOrDefaultAsync(token)
             ?? throw new GroupException(404, "Group not found.");
-        result.Group.Owner = result.Owner;
-        return (result.Group, result.Count);
+        return (Attach(result.Group, result.Owner, result.ChatRoomId), result.Count, (string?)result.MyRole);
     }
 
-    // Groups whose name contains the text (case-insensitive), first page only, with the caller's role in each
-    // (null where the caller is not a member).
-    public async Task<List<(Group Group, int MemberCount, string? MyRole)>> SearchGroupsAsync(Guid playerId,
-        string? query, CancellationToken token)
+    // Public groups whose name contains the text (case-insensitive), with the caller's role in each (null where
+    // the caller is not a member). Keyset: Name sort (Name, Id) ascending; Newest sort (CreatedAt, Id) descending.
+    public async Task<Page<(Group Group, int MemberCount, string? MyRole)>> SearchGroupsAsync(
+        Guid playerId, 
+        string? query, 
+        GroupSearchSort sort,
+        string? cursor,
+        int? limit, 
+        CancellationToken token)
     {
+        var take = Paging.ClampLimit(limit);
+        var after = Paging.DecodeSorted(cursor, sort, 2);
         var text = query?.Trim() ?? string.Empty;
         // Private groups are never listed.
         var groups = db.Groups.AsNoTracking().Where(g => g.Visibility == GroupVisibility.Public);
@@ -101,35 +115,112 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             var pattern = "%" + text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
             groups = groups.Where(g => EF.Functions.ILike(g.Name, pattern, "\\"));
         }
+        if (sort == GroupSearchSort.Newest)
+        {
+            if (after is not null)
+            {
+                var createdAt = after.Time(0);
+                var id = after.Guid(1);
+                groups = groups.Where(g => g.CreatedAt < createdAt || (g.CreatedAt == createdAt && g.Id < id));
+            }
+            groups = groups.OrderByDescending(g => g.CreatedAt).ThenByDescending(g => g.Id);
+        }
+        else
+        {
+            if (after is not null)
+            {
+                var name = after.String(0);
+                var id = after.Guid(1);
+                groups = groups.Where(g => string.Compare(g.Name, name) > 0 || (g.Name == name && g.Id > id));
+            }
+            groups = groups.OrderBy(g => g.Name).ThenBy(g => g.Id);
+        }
         var rows = await groups
-            .OrderBy(g => g.Name)
-            .Take(GroupModelLimits.SearchPageSize)
+            .Take(take + 1)
             .Select(g => new
             {
                 Group = g,
                 g.Owner,
-                Count = g.Members.Count,
+                ChatRoomId = (Guid?)g.ChatRoom.Id,
+                g.Members.Count,
                 MyRole = g.Members.Where(m => m.PlayerId == playerId).Select(m => m.Role).FirstOrDefault(),
             })
             .ToListAsync(token);
-        return rows.Select(r => { r.Group.Owner = r.Owner; return (r.Group, r.Count, (string?)r.MyRole); }).ToList();
+        return Paging.ToPage(rows, take, r => sort == GroupSearchSort.Newest
+                ? Paging.EncodeSorted(sort, r.Group.CreatedAt, r.Group.Id)
+                : Paging.EncodeSorted(sort, r.Group.Name, r.Group.Id))
+            .Map(r => (Attach(r.Group, r.Owner, r.ChatRoomId), r.Count, (string?)r.MyRole));
     }
 
-    // The caller's groups with their role in each.
-    public async Task<List<(Group Group, int MemberCount, string Role)>> GetMyGroupsAsync(Guid playerId,
-        CancellationToken token)
+    // The caller's groups with their role in each. Keyset: Joined sort (JoinedAt, GroupId) ascending; Recent sort
+    // (JoinedAt, GroupId) descending; Name sort (group Name, GroupId) ascending.
+    public async Task<Page<(Group Group, int MemberCount, string Role)>> GetMyGroupsAsync(Guid playerId,
+            MyGroupSort sort,
+            string? cursor,
+            int? limit, 
+            CancellationToken token)
     {
-        var rows = await db.GroupMembers.AsNoTracking()
-            .Where(m => m.PlayerId == playerId)
-            .OrderBy(m => m.JoinedAt)
-            .Select(m => new { m.Group, m.Group.Owner, Count = m.Group.Members.Count, m.Role })
+        var take = Paging.ClampLimit(limit);
+        var after = Paging.DecodeSorted(cursor, sort, 2);
+        var query = db.GroupMembers.AsNoTracking().Where(m => m.PlayerId == playerId);
+        switch (sort)
+        {
+            case MyGroupSort.Name:
+                if (after is not null)
+                {
+                    var name = after.String(0);
+                    var id = after.Guid(1);
+                    query = query.Where(m => string.Compare(m.Group.Name, name) > 0
+                                             || (m.Group.Name == name && m.GroupId > id));
+                }
+                query = query.OrderBy(m => m.Group.Name).ThenBy(m => m.GroupId);
+                break;
+            case MyGroupSort.Recent:
+                if (after is not null)
+                {
+                    var joinedAt = after.Time(0);
+                    var id = after.Guid(1);
+                    query = query.Where(m => m.JoinedAt < joinedAt || (m.JoinedAt == joinedAt && m.GroupId < id));
+                }
+                query = query.OrderByDescending(m => m.JoinedAt).ThenByDescending(m => m.GroupId);
+                break;
+            default:
+                if (after is not null)
+                {
+                    var joinedAt = after.Time(0);
+                    var id = after.Guid(1);
+                    query = query.Where(m => m.JoinedAt > joinedAt || (m.JoinedAt == joinedAt && m.GroupId > id));
+                }
+                query = query.OrderBy(m => m.JoinedAt).ThenBy(m => m.GroupId);
+                break;
+        }
+        var rows = await query
+            .Take(take + 1)
+            .Select(m => new
+            {
+                m.Group, m.Group.Owner, ChatRoomId = (Guid?)m.Group.ChatRoom.Id, Count = m.Group.Members.Count,
+                m.Role, m.JoinedAt,
+            })
             .ToListAsync(token);
-        return rows.Select(r => { r.Group.Owner = r.Owner; return (r.Group, r.Count, r.Role); }).ToList();
+        return Paging.ToPage(rows, take, r => sort == MyGroupSort.Name
+                ? Paging.EncodeSorted(sort, r.Group.Name, r.Group.Id)
+                : Paging.EncodeSorted(sort, r.JoinedAt, r.Group.Id))
+            .Map(r => (Attach(r.Group, r.Owner, r.ChatRoomId), r.Count, r.Role));
+    }
+
+    // Fills in the navigations a projection loaded separately (views read Owner.Name and ChatRoom.Id).
+    private static Group Attach(Group group, Player owner, Guid? chatRoomId)
+    {
+        group.Owner = owner;
+        if (chatRoomId is { } roomId)
+            group.ChatRoom = new ChatRoom { Id = roomId, Type = ChatRoomType.Group, GroupId = group.Id };
+        return group;
     }
 
     // Null fields are left unchanged. Making a group private keeps its pending join requests; admins can still
     // accept or reject them.
-    public async Task UpdateGroupAsync(Guid playerId, Guid groupId, string? name, string? description,
+    public async Task UpdateGroupAsync(
+        Guid playerId, Guid groupId, string? name, string? description,
         string? visibility, CancellationToken token)
     {
         if (name is null && description is null && visibility is null)
@@ -157,26 +248,103 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             await db.GroupInvitations.Where(i => i.GroupId == groupId).ExecuteDeleteAsync(token);
             await db.GroupJoinRequests.Where(r => r.GroupId == groupId).ExecuteDeleteAsync(token);
             await db.GroupMembers.Where(m => m.GroupId == groupId).ExecuteDeleteAsync(token);
+            // The group's chat room and its messages go with it (cascade): without members nobody could read them.
             await db.Groups.Where(g => g.Id == groupId).ExecuteDeleteAsync(token);
         }, token);
     }
 
     // ---- Members ----
 
-    public async Task<List<GroupMember>> GetMembersAsync(Guid groupId, CancellationToken token)
+    // Role sort: highest role first (IGroupPolicy.GetAllMemberRoles order; unknown roles last), then by join time;
+    // keyset (role rank, JoinedAt, PlayerId) ascending. Name sort: keyset (player Name, PlayerId) ascending.
+    // Joined sort: keyset (JoinedAt, PlayerId) ascending.
+    public async Task<Page<GroupMember>> GetMembersAsync(
+        Guid groupId,
+        MemberSort sort,
+        string? cursor,
+        int? limit,
+        CancellationToken token)
     {
+        var take = Paging.ClampLimit(limit);
+        var after = Paging.DecodeSorted(cursor, sort, sort == MemberSort.Role ? 3 : 2);
         if (!await db.Groups.AnyAsync(g => g.Id == groupId, token))
             throw new GroupException(404, "Group not found.");
-        var members = await db.GroupMembers.AsNoTracking()
-            .Include(m => m.Player)
+        var query = db.GroupMembers.AsNoTracking()
             .Where(m => m.GroupId == groupId)
+            .Select(RankedMemberProjection());
+        switch (sort)
+        {
+            case MemberSort.Name:
+                if (after is not null)
+                {
+                    var name = after.String(0);
+                    var id = after.Guid(1);
+                    query = query.Where(r => string.Compare(r.Player.Name, name) > 0
+                                             || (r.Player.Name == name && r.Member.PlayerId > id));
+                }
+                query = query.OrderBy(r => r.Player.Name).ThenBy(r => r.Member.PlayerId);
+                break;
+            case MemberSort.Joined:
+                if (after is not null)
+                {
+                    var joinedAt = after.Time(0);
+                    var id = after.Guid(1);
+                    query = query.Where(r => r.Member.JoinedAt > joinedAt
+                                             || (r.Member.JoinedAt == joinedAt && r.Member.PlayerId > id));
+                }
+                query = query.OrderBy(r => r.Member.JoinedAt).ThenBy(r => r.Member.PlayerId);
+                break;
+            default:
+                if (after is not null)
+                {
+                    var rank = after.Int(0);
+                    var joinedAt = after.Time(1);
+                    var id = after.Guid(2);
+                    query = query.Where(r => r.Rank > rank
+                                             || (r.Rank == rank && (r.Member.JoinedAt > joinedAt
+                                                 || (r.Member.JoinedAt == joinedAt && r.Member.PlayerId > id))));
+                }
+                query = query.OrderBy(r => r.Rank).ThenBy(r => r.Member.JoinedAt).ThenBy(r => r.Member.PlayerId);
+                break;
+        }
+        var rows = await query
+            .Take(take + 1)
             .ToListAsync(token);
-        // Highest role first (IGroupPolicy.GetAllMemberRoles order; unknown roles last), then by join time.
-        var roles = policy.GetAllMemberRoles().ToList();
-        return members
-            .OrderBy(m => roles.IndexOf(m.Role) is var rank and >= 0 ? rank : int.MaxValue)
-            .ThenBy(m => m.JoinedAt)
-            .ToList();
+        return Paging.ToPage(rows, take, r => sort switch
+            {
+                MemberSort.Name => Paging.EncodeSorted(sort, r.Player.Name, r.Member.PlayerId),
+                MemberSort.Joined => Paging.EncodeSorted(sort, r.Member.JoinedAt, r.Member.PlayerId),
+                _ => Paging.EncodeSorted(sort, r.Rank, r.Member.JoinedAt, r.Member.PlayerId),
+            })
+            .Map(r =>
+            {
+                r.Member.Player = r.Player;
+                return r.Member;
+            });
+    }
+
+    private sealed class RankedMember
+    {
+        public GroupMember Member { get; init; } = null!;
+        public Player Player { get; init; } = null!;
+        public int Rank { get; init; }
+    }
+
+    // m => new RankedMember { Member = m, Player = m.Player, Rank = m.Role == roles[0] ? 0 : m.Role == roles[1] ? 1 : ... : roles.Count }
+    private Expression<Func<GroupMember, RankedMember>> RankedMemberProjection()
+    {
+        var roles = policy.GetAllMemberRoles();
+        var member = Expression.Parameter(typeof(GroupMember), "m");
+        var role = Expression.Property(member, nameof(GroupMember.Role));
+        Expression rank = Expression.Constant(roles.Count);
+        for (var i = roles.Count - 1; i >= 0; i--)
+            rank = Expression.Condition(Expression.Equal(role, Expression.Constant(roles[i])), Expression.Constant(i), rank);
+        var body = Expression.MemberInit(Expression.New(typeof(RankedMember)),
+            Expression.Bind(typeof(RankedMember).GetProperty(nameof(RankedMember.Member))!, member),
+            Expression.Bind(typeof(RankedMember).GetProperty(nameof(RankedMember.Player))!,
+                Expression.Property(member, nameof(GroupMember.Player))),
+            Expression.Bind(typeof(RankedMember).GetProperty(nameof(RankedMember.Rank))!, rank));
+        return Expression.Lambda<Func<GroupMember, RankedMember>>(body, member);
     }
 
     // The owner must transfer ownership or delete the group instead.
@@ -268,8 +436,11 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
                 inviteRole == policy.AdminRole ? "You can't invite admins." : "You can't invite players to this group.",
                 token);
             await LockPlayerAsync(inviteeId, token);
-            if (await playerRepo.FindActiveByIdWithReadLockAsync(inviteeId, token) is null)
+            var invitee = await playerRepo.FindActiveByIdWithReadLockAsync(inviteeId, token);
+            if (invitee is null)
                 throw new GroupException(404, "Player not found or banned.");
+            if (!invitee.CanReceiveGroupInvites)
+                throw new GroupException(403, "That player is not accepting group invitations.");
             if (await db.BlacklistEntries.AnyAsync(b =>
                     (b.PlayerId == playerId && b.BlockedPlayerId == inviteeId) ||
                     (b.PlayerId == inviteeId && b.BlockedPlayerId == playerId), token))
@@ -295,24 +466,50 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         return invitationId;
     }
 
-    // Pending invitations the caller received.
-    public Task<List<GroupInvitation>> GetMyInvitationsAsync(Guid playerId, CancellationToken token) =>
-        InvitationsQuery()
-            .Where(i => i.InviteeId == playerId && i.AcceptedAt == null && i.RejectedAt == null && i.CancelledAt == null)
-            .OrderByDescending(i => i.CreatedAt)
-            .ToListAsync(token);
+    // Pending invitations the caller received, newest first.
+    public Task<Page<GroupInvitation>> GetMyInvitationsAsync(
+        Guid playerId, 
+        string? cursor,
+        int? limit,
+        CancellationToken token) =>
+        InvitationsPageAsync(
+            InvitationsQuery().Where(i => i.InviteeId == playerId
+                                          && i.AcceptedAt == null && i.RejectedAt == null && i.CancelledAt == null),
+            cursor, limit, token);
 
-    // Pending invitations of a group; owner and admins only.
-    public async Task<List<GroupInvitation>> GetGroupInvitationsAsync(Guid playerId, Guid groupId, CancellationToken token)
+    // Pending invitations of a group, newest first; owner and admins only.
+    public async Task<Page<GroupInvitation>> GetGroupInvitationsAsync(
+        Guid playerId, 
+        Guid groupId,
+        string? cursor,
+        int? limit,
+        CancellationToken token)
     {
         await RequireAllowedAsync(groupId, playerId, GroupAction.ViewInvitations, "You can't see this group's invitations.", token);
-        return await InvitationsQuery()
-            .Where(i => i.GroupId == groupId && i.AcceptedAt == null && i.RejectedAt == null && i.CancelledAt == null)
-            .OrderByDescending(i => i.CreatedAt)
-            .ToListAsync(token);
+        return await InvitationsPageAsync(
+            InvitationsQuery().Where(i => i.GroupId == groupId
+                                          && i.AcceptedAt == null && i.RejectedAt == null && i.CancelledAt == null),
+            cursor, limit, token);
     }
 
-    public async Task AcceptInvitationAsync(Guid playerId, Guid invitationId, CancellationToken token)
+    // Keyset: Id descending (version 7 IDs sort by creation time).
+    private static async Task<Page<GroupInvitation>> InvitationsPageAsync(IQueryable<GroupInvitation> query,
+        string? cursor, int? limit, CancellationToken token)
+    {
+        var take = Paging.ClampLimit(limit);
+        if (Paging.Decode(cursor, 1) is { } after)
+        {
+            var id = after.Guid(0);
+            query = query.Where(i => i.Id < id);
+        }
+        var rows = await query.OrderByDescending(i => i.Id).Take(take + 1).ToListAsync(token);
+        return Paging.ToPage(rows, take, i => Paging.Encode(i.Id));
+    }
+
+    public async Task AcceptInvitationAsync(
+        Guid playerId, 
+        Guid invitationId, 
+        CancellationToken token)
     {
         var groupId = await GroupOfInvitationAsync(invitationId, i => i.InviteeId == playerId, token);
         await InGroupTransactionAsync(groupId, async () =>
@@ -392,21 +589,44 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         return requestId;
     }
 
-    // Pending join requests the caller sent.
-    public Task<List<GroupJoinRequest>> GetMyJoinRequestsAsync(Guid playerId, CancellationToken token) =>
-        JoinRequestsQuery()
-            .Where(r => r.RequesterId == playerId && r.AcceptedAt == null && r.RejectedAt == null && r.CancelledAt == null)
-            .OrderByDescending(r => r.CreatedAt)
-            .ToListAsync(token);
+    // Pending join requests the caller sent, newest first.
+    public Task<Page<GroupJoinRequest>> GetMyJoinRequestsAsync(
+        Guid playerId, 
+        string? cursor,
+        int? limit,
+        CancellationToken token) =>
+        JoinRequestsPageAsync(
+            JoinRequestsQuery().Where(r => r.RequesterId == playerId
+                                           && r.AcceptedAt == null && r.RejectedAt == null && r.CancelledAt == null),
+            cursor, limit, token);
 
-    // Pending join requests of a group; owner and admins only.
-    public async Task<List<GroupJoinRequest>> GetGroupJoinRequestsAsync(Guid playerId, Guid groupId, CancellationToken token)
+    // Pending join requests of a group, newest first; owner and admins only.
+    public async Task<Page<GroupJoinRequest>> GetGroupJoinRequestsAsync(
+        Guid playerId, 
+        Guid groupId, 
+        string? cursor,
+        int? limit,
+        CancellationToken token)
     {
         await RequireAllowedAsync(groupId, playerId, GroupAction.ViewJoinRequests, "You can't see this group's join requests.", token);
-        return await JoinRequestsQuery()
-            .Where(r => r.GroupId == groupId && r.AcceptedAt == null && r.RejectedAt == null && r.CancelledAt == null)
-            .OrderByDescending(r => r.CreatedAt)
-            .ToListAsync(token);
+        return await JoinRequestsPageAsync(
+            JoinRequestsQuery().Where(r => r.GroupId == groupId
+                                           && r.AcceptedAt == null && r.RejectedAt == null && r.CancelledAt == null),
+            cursor, limit, token);
+    }
+
+    // Keyset: Id descending (version 7 IDs sort by creation time).
+    private static async Task<Page<GroupJoinRequest>> JoinRequestsPageAsync(IQueryable<GroupJoinRequest> query,
+        string? cursor, int? limit, CancellationToken token)
+    {
+        var take = Paging.ClampLimit(limit);
+        if (Paging.Decode(cursor, 1) is { } after)
+        {
+            var id = after.Guid(0);
+            query = query.Where(r => r.Id < id);
+        }
+        var rows = await query.OrderByDescending(r => r.Id).Take(take + 1).ToListAsync(token);
+        return Paging.ToPage(rows, take, r => Paging.Encode(r.Id));
     }
 
     public async Task AcceptJoinRequestAsync(Guid playerId, Guid requestId, CancellationToken token)

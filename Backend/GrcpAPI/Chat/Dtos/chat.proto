@@ -1,0 +1,137 @@
+syntax = "proto3";
+
+option csharp_namespace = "GrcpAPI.Chat.Dtos";
+
+package gameplay.chat;
+
+import "google/protobuf/empty.proto";
+
+// Mirrors REST /chat. Requires "authorization: Bearer <GoTrue access token>" and an active player profile.
+// A room the caller can't see (not one of the two players of a direct room, not a member of the group) is
+// NOT_FOUND. List calls are paged with limit and cursor; keep calling with the reply's next_cursor until it is empty.
+service Chat {
+  // GET /chat/rooms. The caller's direct and group rooms, most recently active first.
+  rpc ListRooms (ListRoomsRequest) returns (RoomList);
+  // GET /chat/rooms/{room_id}.
+  rpc GetRoom (RoomIdRequest) returns (RoomInfo);
+  // POST /chat/rooms/direct. Returns the direct room with another player, creating it if needed.
+  // PERMISSION_DENIED when either player blocked the other or the player only accepts messages from friends.
+  rpc OpenDirectRoom (OpenDirectRoomRequest) returns (OpenDirectRoomReply);
+  // GET /chat/rooms/direct/{player_id}. The existing direct room with another player, without creating one;
+  // NOT_FOUND when there is none.
+  rpc GetDirectRoom (GetDirectRoomRequest) returns (RoomInfo);
+  // GET /chat/rooms/group/{group_id}. The chat room of a group the caller is a member of; NOT_FOUND otherwise.
+  rpc GetGroupRoom (GetGroupRoomRequest) returns (RoomInfo);
+
+  // GET /chat/rooms/{room_id}/messages. Newest first; follow next_cursor for older messages.
+  rpc ListMessages (ListMessagesRequest) returns (MessageList);
+  // POST /chat/rooms/{room_id}/messages. FAILED_PRECONDITION when the room is closed.
+  rpc SendMessage (SendMessageRequest) returns (MessageInfo);
+  // PATCH /chat/rooms/{room_id}/messages/{message_id}. The sender only.
+  rpc EditMessage (EditMessageRequest) returns (MessageInfo);
+  // DELETE /chat/rooms/{room_id}/messages/{message_id}. The sender only; the message stays as deleted.
+  rpc DeleteMessage (MessageIdRequest) returns (google.protobuf.Empty);
+}
+
+message ListRoomsRequest {
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 1;
+  // Empty for the first page, otherwise next_cursor of the previous reply.
+  string cursor = 2;
+}
+
+message RoomList {
+  repeated RoomInfo rooms = 1;
+  // Pass as cursor to get the next page; empty on the last page.
+  string next_cursor = 2;
+}
+
+message RoomIdRequest {
+  string room_id = 1;
+}
+
+// Timestamps are Unix milliseconds, as in the REST API.
+message RoomInfo {
+  string id = 1;
+  // direct or group.
+  string type = 2;
+  // The other player's name (direct) or the group's name (group).
+  string name = 3;
+  // The other player of a direct room.
+  optional string peer_id = 4;
+  // The group of a group room.
+  optional string group_id = 5;
+  // False while the two players of a direct room block each other: readable, but nobody can post.
+  bool active = 6;
+  int64 created_at = 7;
+  int64 last_activity_at = 8;
+  optional MessageInfo last_message = 9;
+}
+
+message OpenDirectRoomRequest {
+  string player_id = 1;
+}
+
+message GetDirectRoomRequest {
+  string player_id = 1;
+}
+
+message GetGroupRoomRequest {
+  string group_id = 1;
+}
+
+message OpenDirectRoomReply {
+  string room_id = 1;
+  // True when the room was created by this call.
+  bool created = 2;
+}
+
+message ListMessagesRequest {
+  string room_id = 1;
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 2;
+  // Empty for the newest page, otherwise next_cursor of the previous reply.
+  string cursor = 3;
+}
+
+message MessageList {
+  repeated MessageInfo messages = 1;
+  // Pass as cursor to get older messages; empty when there are none.
+  string next_cursor = 2;
+}
+
+message MessageInfo {
+  string id = 1;
+  string room_id = 2;
+  // user or system (system messages have no sender).
+  string type = 3;
+  // text.
+  string content_type = 4;
+  // Unset for deleted messages.
+  optional string content = 5;
+  optional string sender_id = 6;
+  optional string sender_name = 7;
+  int64 sent_at = 8;
+  optional int64 edited_at = 9;
+  bool deleted = 10;
+}
+
+message SendMessageRequest {
+  string room_id = 1;
+  // 1-1024 characters.
+  string content = 2;
+  // text (default).
+  string content_type = 3;
+}
+
+message EditMessageRequest {
+  string room_id = 1;
+  string message_id = 2;
+  // 1-1024 characters.
+  string content = 3;
+}
+
+message MessageIdRequest {
+  string room_id = 1;
+  string message_id = 2;
+}

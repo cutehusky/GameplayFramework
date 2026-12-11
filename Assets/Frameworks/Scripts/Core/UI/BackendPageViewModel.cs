@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+using Frameworks.Scripts.Core.Chat;
 using Frameworks.Scripts.Core.Profile;
 using Frameworks.Scripts.Core.Social;
 using R3;
@@ -16,6 +17,7 @@ namespace Frameworks.Scripts.Core.UI
     {
         private readonly ReactiveProperty<bool> _isBusy = new(false);
         private readonly ReactiveProperty<bool> _isLoading = new(false);
+        private readonly ReactiveProperty<string> _sortLabel = new(null);
         private readonly CancellationTokenSource _lifetime = new();
 
         // Cached: CancellationTokenSource.Token throws once the source is disposed (page closed mid-call).
@@ -29,6 +31,9 @@ namespace Frameworks.Scripts.Core.UI
 
         protected CancellationToken Lifetime => _lifetimeToken;
 
+        // "Sort: Name" for the list on show, or null when it has no sort orders (the page hides its sort button).
+        public ReadOnlyReactiveProperty<string> SortLabel => _sortLabel;
+
         protected BackendPageViewModel()
         {
             _lifetimeToken = _lifetime.Token;
@@ -39,11 +44,52 @@ namespace Frameworks.Scripts.Core.UI
             }));
             Disposables.Add(_isBusy);
             Disposables.Add(_isLoading);
+            Disposables.Add(_sortLabel);
         }
 
         public void Back() => UIManager.Instance.PopPage();
 
+        // The sort button: moves the list on show to its next sort order and reloads it from the top.
+        public void NextSort()
+        {
+            if (IsBusy.CurrentValue || CurrentSort is not { } sort)
+                return;
+            sort.Next();
+            ShowSort();
+            ReloadForSortAsync().Forget();
+        }
+
+        // The sort orders of the list on show, or null when it has none.
+        protected virtual SortChoice CurrentSort => null;
+
+        // Reloads the list on show after its sort order changed.
+        protected virtual UniTask ReloadForSortAsync() => UniTask.CompletedTask;
+
+        // Updates SortLabel; call when the list on show changes (e.g. another tab).
+        protected void ShowSort() => _sortLabel.Value = CurrentSort is { } sort ? $"Sort: {sort.Label}" : null;
+
         public void OpenProfile(string playerId) => PlayerProfilePage.Show(playerId);
+
+        // Opens the direct chat with a player (created on first use). When the player doesn't take messages from
+        // the caller (blocked, or friends only), the error dialog says so and nothing opens.
+        public async UniTask OpenDirectChatAsync(string playerId)
+        {
+            if (string.IsNullOrEmpty(playerId))
+                return;
+            string roomId = null;
+            if (await RunAsync(async token => roomId = await ChatApi.OpenDirectChatAsync(playerId, token)))
+                ChatRoomPage.Show(roomId);
+        }
+
+        // Opens a group's chat; the error dialog explains when the caller isn't a member.
+        public async UniTask OpenGroupChatAsync(string groupId)
+        {
+            if (string.IsNullOrEmpty(groupId))
+                return;
+            string roomId = null;
+            if (await RunAsync(async token => roomId = (await ChatApi.GetGroupRoomAsync(groupId, token)).Id))
+                ChatRoomPage.Show(roomId);
+        }
 
         // Shows message in the error dialog, unless the page has closed.
         protected void ShowError(string message)
@@ -60,6 +106,27 @@ namespace Frameworks.Scripts.Core.UI
         // Loads data for the page; like RunAsync, but shows the page's own loading indicator (IsLoading)
         // instead of blocking the screen.
         protected UniTask<bool> LoadAsync(Func<CancellationToken, UniTask> action) => CallAsync(action, true);
+
+        // Appends the next page of list (when the view nears its end). Runs beside other calls without busy state
+        // or loading indicator, so the page stays usable; skipped during a full load (it reloads the list anyway).
+        // A failure is shown once; the list then stops loading more until it is reloaded (PagedList.CanLoadMore).
+        protected async UniTask LoadMoreAsync<T>(PagedList<T> list)
+        {
+            if (_isLoading.Value || !list.CanLoadMore || Lifetime.IsCancellationRequested)
+                return;
+            try
+            {
+                await list.LoadMoreAsync(Lifetime);
+            }
+            catch (OperationCanceledException) when (Lifetime.IsCancellationRequested)
+            {
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning(exception);
+                ShowError(FriendApi.DescribeError(exception));
+            }
+        }
 
         private async UniTask<bool> CallAsync(Func<CancellationToken, UniTask> action, bool isLoad)
         {

@@ -2,23 +2,20 @@ using LinqToDB;
 using LinqToDB.DataProvider.PostgreSQL;
 using LinqToDB.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
+using Service.ChatModule.Models;
 using Service.PlayerModule.Repositories;
 using Service.Shared;
 using Service.SocialModule.Models;
+using Service.SocialModule.Policies;
 
 namespace Service.SocialModule.Services;
 
 public class FriendService(
     IPlayerRepository playerRepo,
-    AppDbContext dbContext
+    AppDbContext dbContext,
+    IFriendPolicy friendPolicy
 )
 {
-
-    private static bool IsUniqueViolation(DbUpdateException ex) =>
-        ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
-    
-    
     // Returns the new request's ID.
     public async Task<Guid> CreateFriendRequestAsync(
         Guid playerId, 
@@ -36,8 +33,11 @@ public class FriendService(
         await using var transaction = await dbContext.Database.BeginTransactionAsync(token);
         await LockPlayersAsync([playerId, bodyReceiverId], token);
         
-        if (await playerRepo.FindActiveByIdWithReadLockAsync(bodyReceiverId, token) is null)
-            throw new FriendException(404, "Target player is banned.");
+        var receiver = await playerRepo.FindActiveByIdWithReadLockAsync(bodyReceiverId, token);
+        if (receiver == null)
+            throw new FriendException(404, "Target player is banned or not found.");
+        if (!receiver.CanReceiveFriendRequests)
+            throw new FriendException(403, "The target player is not accepting friend requests.");
         
         var isInBlacklist = await IsBlockedAsync(playerId, bodyReceiverId, token);
         if (isInBlacklist)
@@ -54,6 +54,8 @@ public class FriendService(
         if (hasPendingRequest)
             throw new FriendException(409, "There is already a pending friend request between you and this player.");
         
+        await friendPolicy.CheckSendFriendRequestAsync(playerId, bodyReceiverId, token);
+        
         var friendRequest = new FriendRequest
         {
             Id = Guid.NewGuid(),
@@ -67,13 +69,14 @@ public class FriendService(
         try
         {
             await dbContext.SaveChangesAsync(token);
-        } catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+        } catch (DbUpdateException ex) when (DbException.IsUniqueViolation(ex))
         {
             throw new FriendException(409, "There is already a pending friend request between you and this player.");
         }
         await transaction.CommitAsync(token);
         return friendRequest.Id;
     }
+
     
     public enum FriendRequestFilter
     {
@@ -90,12 +93,18 @@ public class FriendService(
         Received
     }
     
-    public async Task<List<FriendRequest>> GetFriendRequestsAsync(
-        Guid playerId, 
+    // Keyset: (CreatedAt, Id), descending for Newest, ascending for Oldest.
+    public async Task<Page<FriendRequest>> GetSelfFriendRequestsAsync(
+        Guid playerId,
         FriendRequestFilter filter,
         FriendRequestDirection direction,
+        FriendRequestSort sort,
+        string? cursor,
+        int? limit,
         CancellationToken token)
     {
+        var take = Paging.ClampLimit(limit);
+        var after = Paging.DecodeSorted(cursor, sort, 2);
         // Requester and receiver are loaded so the APIs can return both players' names.
         var query = dbContext.FriendRequests.AsNoTracking()
             .Include(fr => fr.Requester)
@@ -104,24 +113,36 @@ public class FriendService(
         query = direction == FriendRequestDirection.Sent 
             ? query.Where(fr => fr.RequesterId == playerId) 
             : query.Where(fr => fr.ReceiverId == playerId);
-        return filter switch
+        query =  filter switch
         {
-            FriendRequestFilter.All => await query.ToListAsync(token),
-            FriendRequestFilter.Accepted => await query
-                .Where(fr => fr.AcceptedAt != null)
-                .ToListAsync(token),
-            FriendRequestFilter.Rejected => await query
-                .Where(fr => fr.RejectedAt != null)
-                .ToListAsync(token),
-            FriendRequestFilter.Cancelled => await query
-                .Where(fr => fr.CancelledAt != null)
-                .ToListAsync(token),
-            _ => await query
+            FriendRequestFilter.All =>  query,
+            FriendRequestFilter.Accepted => query
+                .Where(fr => fr.AcceptedAt != null),
+            FriendRequestFilter.Rejected => query
+                .Where(fr => fr.RejectedAt != null),
+            FriendRequestFilter.Cancelled => query
+                .Where(fr => fr.CancelledAt != null),
+            _ => query
                 .Where(fr => fr.AcceptedAt == null 
                              && fr.RejectedAt == null 
                              && fr.CancelledAt == null)
-                .ToListAsync(token)
         };
+        var newest = sort == FriendRequestSort.Newest;
+        if (after is not null)
+        {
+            var createdAt = after.Time(0);
+            var id = after.Guid(1);
+            query = newest
+                ? query.Where(fr => fr.CreatedAt < createdAt || (fr.CreatedAt == createdAt && fr.Id < id))
+                : query.Where(fr => fr.CreatedAt > createdAt || (fr.CreatedAt == createdAt && fr.Id > id));
+        }
+        query = newest
+            ? query.OrderByDescending(fr => fr.CreatedAt).ThenByDescending(fr => fr.Id)
+            : query.OrderBy(fr => fr.CreatedAt).ThenBy(fr => fr.Id);
+        var rows = await query
+            .Take(take + 1)
+            .ToListAsync(token);
+        return Paging.ToPage(rows, take, fr => Paging.EncodeSorted(sort, fr.CreatedAt, fr.Id));
     }
     
     public async Task AcceptFriendRequestAsync(Guid playerId, Guid requestId, CancellationToken token)
@@ -145,6 +166,8 @@ public class FriendService(
         
         if (await playerRepo.FindActiveByIdWithReadLockAsync(friendRequest.RequesterId, token) is null)
             throw new FriendException(404, "Requester player is banned.");
+        
+        await friendPolicy.CheckAcceptFriendRequestAsync(friendRequest.RequesterId, friendRequest.ReceiverId, token);
         
         var now = DateTime.UtcNow;
         var friend = new Friend
@@ -225,35 +248,92 @@ public class FriendService(
     }
 
     
-    public async Task<List<Friend>> GetFriendsAsync(Guid playerId, CancellationToken token)
-    {
-        return await dbContext.Friends.AsNoTracking()
-            .Include(f => f.Player)
-            .Include(f => f.FriendPlayer)
-            .Where(f => f.PlayerId == playerId || f.FriendId == playerId)
-            .ToListAsync(token);
-    }
+    // The caller's friends, sorted by the friend's name.
+    public Task<Page<Friend>> GetSelfFriendsAsync(
+        Guid playerId,
+        FriendSort sort,
+        string? cursor,
+        int? limit,
+        CancellationToken token) =>
+        FriendsPageAsync(playerId, sort, cursor, limit, token);
     
-    
-    public async Task<List<Friend>> GetFriendsByPlayerIdAsync(
+    // Another player's friends, sorted by name. 403 when that player hides them or either side blocked the other.
+    public async Task<Page<Friend>> GetFriendsByPlayerIdAsync(
         Guid playerId, 
         Guid targetPlayerId,
+        FriendSort sort,
+        string? cursor,
+        int? limit,
         CancellationToken token)
     {
+        if (playerId == targetPlayerId)
+            throw new FriendException(400, "Cannot retrieve friends for yourself. Use GetFriendsAsync instead.");
+        
         var targetPlayer = await playerRepo.FindByIdAsync(targetPlayerId, token);
         if (targetPlayer == null)
             throw new FriendException(404, "Target player not found.");
+        if (!targetPlayer.CanOtherPlayersSeeFriends)
+            throw new FriendException(403, "You are not allowed to view this player's friends.");
         
         var isBlacklisted = await IsBlockedAsync(playerId, targetPlayerId, token);
         if (isBlacklisted)
             throw new FriendException(403, "Cannot retrieve friends. You are blocked by this player or you have blocked them.");
-        return await dbContext.Friends.AsNoTracking()
+        return await FriendsPageAsync(targetPlayerId, sort, cursor, limit, token);
+    }
+
+    // Friends of owner. Keyset, on the other player of each friendship: Name sort (Name, Id) ascending;
+    // Recent sort (CreatedAt, Id) descending.
+    private async Task<Page<Friend>> FriendsPageAsync(Guid owner, FriendSort sort, string? cursor, int? limit,
+        CancellationToken token)
+    {
+        var take = Paging.ClampLimit(limit);
+        var after = Paging.DecodeSorted(cursor, sort, 2);
+        var query = dbContext.Friends.AsNoTracking()
             .Include(f => f.Player)
             .Include(f => f.FriendPlayer)
-            .Where(f => f.PlayerId == targetPlayerId || f.FriendId == targetPlayerId)
+            .Where(f => f.PlayerId == owner || f.FriendId == owner);
+        if (sort == FriendSort.Recent)
+        {
+            if (after is not null)
+            {
+                var createdAt = after.Time(0);
+                var id = after.Guid(1);
+                query = query.Where(f => f.CreatedAt < createdAt
+                                         || (f.CreatedAt == createdAt
+                                             && (f.PlayerId == owner ? f.FriendId : f.PlayerId) < id));
+            }
+            query = query
+                .OrderByDescending(f => f.CreatedAt)
+                .ThenByDescending(f => f.PlayerId == owner ? f.FriendId : f.PlayerId);
+        }
+        else
+        {
+            if (after is not null)
+            {
+                var name = after.String(0);
+                var id = after.Guid(1);
+                query = query.Where(f =>
+                    string.Compare(f.PlayerId == owner ? f.FriendPlayer.Name : f.Player.Name, name) > 0
+                    || ((f.PlayerId == owner ? f.FriendPlayer.Name : f.Player.Name) == name
+                        && (f.PlayerId == owner ? f.FriendId : f.PlayerId) > id));
+            }
+            query = query
+                .OrderBy(f => f.PlayerId == owner ? f.FriendPlayer.Name : f.Player.Name)
+                .ThenBy(f => f.PlayerId == owner ? f.FriendId : f.PlayerId);
+        }
+        var rows = await query
+            .Take(take + 1)
             .ToListAsync(token);
+        return Paging.ToPage(rows, take, f =>
+        {
+            var (otherId, otherName) = f.PlayerId == owner
+                ? (f.FriendId, f.FriendPlayer.Name)
+                : (f.PlayerId, f.Player.Name);
+            return sort == FriendSort.Recent
+                ? Paging.EncodeSorted(sort, f.CreatedAt, otherId)
+                : Paging.EncodeSorted(sort, otherName, otherId);
+        });
     }
-    
     
     public async Task<bool> IsBlockedAsync(Guid playerId, Guid targetPlayerId, CancellationToken token)
     {
@@ -273,7 +353,10 @@ public class FriendService(
     }
     
     
-    public async Task AddBlacklistEntryAsync(Guid playerId, Guid blockedPlayerId, CancellationToken token)
+    public async Task AddBlacklistEntryAsync(
+        Guid playerId, 
+        Guid blockedPlayerId, 
+        CancellationToken token)
     {
         if (playerId == blockedPlayerId)
             throw new FriendException(400, "Cannot block yourself.");
@@ -285,17 +368,18 @@ public class FriendService(
         await using var transaction = await dbContext.Database.BeginTransactionAsync(token);
         
         await LockPlayersAsync([playerId, blockedPlayerId], token);
+        
+        var entry = new BlacklistEntry
+        {
+            PlayerId = playerId,
+            BlockedPlayerId = blockedPlayerId,
+            CreatedAt = DateTime.UtcNow
+        };
+        dbContext.BlacklistEntries.Add(entry);
         try
         {
-            var entry = new BlacklistEntry
-            {
-                PlayerId = playerId,
-                BlockedPlayerId = blockedPlayerId,
-                CreatedAt = DateTime.UtcNow
-            };
-            dbContext.BlacklistEntries.Add(entry);
             await dbContext.SaveChangesAsync(token);
-        } catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+        } catch (DbUpdateException ex) when (DbException.IsUniqueViolation(ex))
         {
             throw new FriendException(409, "You have already blocked this player.");
         }
@@ -312,12 +396,20 @@ public class FriendService(
                            || (fr.RequesterId == blockedPlayerId && fr.ReceiverId == playerId))
                             && fr.AcceptedAt == null && fr.RejectedAt == null && fr.CancelledAt == null)
             .DeleteAsync(token);
+        await dbContext.ChatRooms
+            .ToLinqToDB()
+            .Where(cr => cr.Type == ChatRoomType.DirectMessage
+                         && ((cr.PlayerId1 == playerId && cr.PlayerId2 == blockedPlayerId) 
+                             || (cr.PlayerId1 == blockedPlayerId && cr.PlayerId2 == playerId)))
+            .Set(c => c.DeactivatedAt, DateTime.UtcNow)
+            .UpdateAsync(token);
         
         await transaction.CommitAsync(token);
     }
     
     public async Task RemoveBlacklistEntryAsync(Guid playerId, Guid blockedPlayerId, CancellationToken token)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(token);
         var res = await dbContext.BlacklistEntries
             .ToLinqToDB()
             .Where(b => b.PlayerId == playerId && b.BlockedPlayerId == blockedPlayerId)
@@ -325,20 +417,63 @@ public class FriendService(
             .FirstOrDefaultAsync(token);
         if (res == null)
             throw new FriendException(404, "Blacklist entry not found.");
+        await dbContext.ChatRooms
+            .ToLinqToDB()
+            .Where(cr => cr.Type == ChatRoomType.DirectMessage
+                         && ((cr.PlayerId1 == playerId && cr.PlayerId2 == blockedPlayerId) 
+                             || (cr.PlayerId1 == blockedPlayerId && cr.PlayerId2 == playerId)))
+            .Set(c => c.DeactivatedAt,  (DateTime?) null)
+            .UpdateAsync(token);
+        await transaction.CommitAsync(token);
     }
     
-    public async Task<List<BlacklistEntry>> GetBlacklistAsync(Guid playerId, CancellationToken token)
+    // Keyset: Recent sort (CreatedAt, BlockedPlayerId) descending; Name sort (blocked player's Name,
+    // BlockedPlayerId) ascending.
+    public async Task<Page<BlacklistEntry>> GetBlacklistAsync(
+        Guid playerId, 
+        BlockSort sort,
+        string? cursor,
+        int? limit,
+        CancellationToken token)
     {
-        return await dbContext.BlacklistEntries.AsNoTracking()
+        var take = Paging.ClampLimit(limit);
+        var after = Paging.DecodeSorted(cursor, sort, 2);
+        var query = dbContext.BlacklistEntries.AsNoTracking()
             .Include(b => b.BlockedPlayer)
-            .Where(b => b.PlayerId == playerId)
+            .Where(b => b.PlayerId == playerId);
+        if (sort == BlockSort.Name)
+        {
+            if (after is not null)
+            {
+                var name = after.String(0);
+                var id = after.Guid(1);
+                query = query.Where(b => string.Compare(b.BlockedPlayer.Name, name) > 0
+                                         || (b.BlockedPlayer.Name == name && b.BlockedPlayerId > id));
+            }
+            query = query.OrderBy(b => b.BlockedPlayer.Name).ThenBy(b => b.BlockedPlayerId);
+        }
+        else
+        {
+            if (after is not null)
+            {
+                var createdAt = after.Time(0);
+                var id = after.Guid(1);
+                query = query.Where(b => b.CreatedAt < createdAt
+                                         || (b.CreatedAt == createdAt && b.BlockedPlayerId < id));
+            }
+            query = query.OrderByDescending(b => b.CreatedAt).ThenByDescending(b => b.BlockedPlayerId);
+        }
+        var rows = await query
+            .Take(take + 1)
             .ToListAsync(token);
+        return Paging.ToPage(rows, take, b => sort == BlockSort.Name
+            ? Paging.EncodeSorted(sort, b.BlockedPlayer.Name, b.BlockedPlayerId)
+            : Paging.EncodeSorted(sort, b.CreatedAt, b.BlockedPlayerId));
     }
     
     private async Task LockPlayersAsync(List<Guid> playerIds, CancellationToken token)
     {
-        playerIds.Sort();
-        await DbLock.WithLockAsync(dbContext, $"friend_service_block_{playerIds[0]}_{playerIds[1]}", token);
+        await DbLock.LockItemsAsync(dbContext, "friend_service_player", playerIds, token);
     }
     
     // Sets the caller's private note about a friend (null or blank clears it). Each side of a friendship

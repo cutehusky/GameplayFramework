@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.UI;
 using Frameworks.Scripts.UI;
@@ -19,46 +18,42 @@ namespace Frameworks.Scripts.Core.Social
         [SerializeField] private Button refreshButton;
 
         [Header("List")]
-        [SerializeField] private RectTransform listContent;
+        [SerializeField] private PagedListView list;
         [SerializeField] private TMP_Text emptyLabel;
         [SerializeField] private BlockedPlayerRow rowPrefab;
 
-        private readonly List<ListRow> _rows = new();
-
         protected override void BindPage()
         {
-            ViewModel.Blocked.Subscribe(Render).AddTo(this);
+            ViewModel.Blocked.Items.Subscribe(_ => Render()).AddTo(this);
+            ViewModel.Blocked.IsLoadingMore.Subscribe(list.SetLoadingMore).AddTo(this);
+            list.NearEnd.Subscribe(_ => ViewModel.LoadMore()).AddTo(this);
             ViewModel.IsBusy.Subscribe(busy =>
             {
                 refreshButton.interactable = !busy;
-                foreach (var row in _rows)
-                    row.SetInteractable(!busy);
+                list.RefreshVisible();
             }).AddTo(this);
 
             backButton.OnClickAsObservable().Subscribe(_ => ViewModel.Back()).AddTo(this);
             refreshButton.OnClickAsObservable().Subscribe(_ => ViewModel.RefreshAsync().Forget()).AddTo(this);
         }
 
-        private void Render(IReadOnlyList<BlockedPlayerInfo> blocked)
+        private void Render()
         {
-            _rows.Clear();
-            UIUtil.ClearExcept(listContent, emptyLabel.gameObject);
-            SetEmpty(emptyLabel, blocked.Count == 0);
-
-            foreach (var player in blocked)
+            SetEmpty(emptyLabel, ViewModel.Blocked.Items.CurrentValue.Count == 0);
+            list.Present(rowPrefab, ViewModel.Blocked, (row, player) =>
             {
-                var row = Instantiate(rowPrefab, listContent);
+                row.BeginBind();
                 var name = BlockedPlayersPageViewModel.DisplayName(player);
                 var since = DateTimeOffset.FromUnixTimeMilliseconds(player.BlockedAt).LocalDateTime;
                 row.SetContent(name, UIUtil.EscapeRichText(name), $"{player.PlayerId} · blocked {since:g}");
                 row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
-                _rows.Add(row);
 
-                var item = player;
-                row.OnAvatarClick(() => ViewModel.OpenProfile(item.PlayerId));
-                UIUtil.OnConfirmedClick(row.UnblockButton, () => ViewModel.UnblockAsync(item).Forget(), row,
+                row.OnAvatarClick(() => ViewModel.OpenProfile(player.PlayerId));
+                // A reused row may still show the confirmation text of the item it showed before.
+                row.UnblockButton.SetText("Unblock");
+                UIUtil.OnConfirmedClick(row.UnblockButton, () => ViewModel.UnblockAsync(player).Forget(), row,
                     "Tap again to unblock");
-            }
+            });
         }
     }
 }

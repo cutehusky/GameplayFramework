@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.Auth.Services;
+using Frameworks.Scripts.Utils;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -74,6 +75,18 @@ namespace Frameworks.Scripts.Core.Social
         public long CreatedAt { get; set; }
     }
 
+    // Sort orders the backend accepts (?sort=); null means each list's default (the first listed).
+    public static class GroupSorts
+    {
+        // Search: name, newest. My groups: joined (first joined first), recent (latest joined first), name.
+        // Members: role (owner, admins, members), name, joined.
+        public const string Name = "name";
+        public const string Newest = "newest";
+        public const string Joined = "joined";
+        public const string Recent = "recent";
+        public const string Role = "role";
+    }
+
     public static class GroupRoleNames
     {
         public const string Owner = "Owner";
@@ -117,20 +130,27 @@ namespace Frameworks.Scripts.Core.Social
                 cancellationToken));
         }
 
-        // Public groups whose name contains query (first 20 by name); empty query lists the first 20.
-        public static async UniTask<List<GroupInfo>> SearchGroupsAsync(string query,
-            CancellationToken cancellationToken = default)
+        // Every list call returns one page: cursor is null for the first page, then the previous page's
+        // NextCursor; limit 0 means the server default (20).
+
+        // Public groups whose name contains query, by name; an empty query lists all public groups.
+        // sort: GroupSorts.Name (default) or Newest.
+        public static async UniTask<PageResult<GroupInfo>> SearchGroupsAsync(string query, string cursor = null,
+            int limit = 0, string sort = null, CancellationToken cancellationToken = default)
         {
             var parameters = string.IsNullOrWhiteSpace(query)
                 ? null
                 : new Dictionary<string, string> { ["q"] = query.Trim() };
-            return ReadList<GroupInfo>(await Api.GetAsync<string>("/groups", queryParams: parameters,
-                cancellationToken: cancellationToken));
+            return await GetPageAsync<GroupInfo>("/groups", PageQuery.With(parameters, cursor, limit, sort),
+                cancellationToken);
         }
 
-        public static async UniTask<List<GroupInfo>> ListMyGroupsAsync(CancellationToken cancellationToken = default) =>
-            ReadList<GroupInfo>(await Api.GetAsync<string>("/groups/mine", cancellationToken: cancellationToken));
+        // The caller's groups (with MyRole). sort: GroupSorts.Joined (default), Recent or Name.
+        public static UniTask<PageResult<GroupInfo>> ListMyGroupsAsync(string cursor = null, int limit = 0,
+            string sort = null, CancellationToken cancellationToken = default) =>
+            GetPageAsync<GroupInfo>("/groups/mine", PageQuery.With(null, cursor, limit, sort), cancellationToken);
 
+        // MyRole is the caller's role, null when not a member.
         public static async UniTask<GroupInfo> GetGroupAsync(string groupId, CancellationToken cancellationToken = default) =>
             JsonConvert.DeserializeObject<GroupInfo>(
                 await Api.GetAsync<string>($"/groups/{Id(groupId)}", cancellationToken: cancellationToken));
@@ -153,10 +173,11 @@ namespace Frameworks.Scripts.Core.Social
 
         // ---- Members ----
 
-        public static async UniTask<List<GroupMemberInfo>> ListMembersAsync(string groupId,
-            CancellationToken cancellationToken = default) =>
-            ReadList<GroupMemberInfo>(await Api.GetAsync<string>($"/groups/{Id(groupId)}/members",
-                cancellationToken: cancellationToken));
+        // sort: GroupSorts.Role (owner, admins, members; each by join time; default), Name or Joined.
+        public static UniTask<PageResult<GroupMemberInfo>> ListMembersAsync(string groupId, string cursor = null,
+            int limit = 0, string sort = null, CancellationToken cancellationToken = default) =>
+            GetPageAsync<GroupMemberInfo>($"/groups/{Id(groupId)}/members",
+                PageQuery.With(null, cursor, limit, sort), cancellationToken);
 
         public static UniTask LeaveGroupAsync(string groupId, CancellationToken cancellationToken = default) =>
             Api.PostJsonAsync<string>($"/groups/{Id(groupId)}/leave", "{}", cancellationToken);
@@ -185,17 +206,17 @@ namespace Frameworks.Scripts.Core.Social
             ReadId(await Api.PostJsonAsync<string>($"/groups/{Id(groupId)}/invitations",
                 JsonConvert.SerializeObject(new { inviteeId, role, message }), cancellationToken));
 
-        // Pending invitations of a group (owner or admin).
-        public static async UniTask<List<GroupInvitationInfo>> ListGroupInvitationsAsync(string groupId,
-            CancellationToken cancellationToken = default) =>
-            ReadList<GroupInvitationInfo>(await Api.GetAsync<string>($"/groups/{Id(groupId)}/invitations",
-                cancellationToken: cancellationToken));
+        // Pending invitations of a group (owner or admin), newest first.
+        public static UniTask<PageResult<GroupInvitationInfo>> ListGroupInvitationsAsync(string groupId,
+            string cursor = null, int limit = 0, CancellationToken cancellationToken = default) =>
+            GetPageAsync<GroupInvitationInfo>($"/groups/{Id(groupId)}/invitations",
+                PageQuery.With(null, cursor, limit), cancellationToken);
 
-        // Pending invitations the caller received.
-        public static async UniTask<List<GroupInvitationInfo>> ListMyInvitationsAsync(
-            CancellationToken cancellationToken = default) =>
-            ReadList<GroupInvitationInfo>(await Api.GetAsync<string>("/groups/invitations",
-                cancellationToken: cancellationToken));
+        // Pending invitations the caller received, newest first.
+        public static UniTask<PageResult<GroupInvitationInfo>> ListMyInvitationsAsync(string cursor = null,
+            int limit = 0, CancellationToken cancellationToken = default) =>
+            GetPageAsync<GroupInvitationInfo>("/groups/invitations", PageQuery.With(null, cursor, limit),
+                cancellationToken);
 
         public static UniTask AcceptInvitationAsync(string invitationId, CancellationToken cancellationToken = default) =>
             Api.PostJsonAsync<string>($"/groups/invitations/{Id(invitationId)}/accept", "{}", cancellationToken);
@@ -214,17 +235,17 @@ namespace Frameworks.Scripts.Core.Social
             ReadId(await Api.PostJsonAsync<string>($"/groups/{Id(groupId)}/join-requests",
                 JsonConvert.SerializeObject(new { message }), cancellationToken));
 
-        // Pending join requests of a group (owner or admin).
-        public static async UniTask<List<GroupJoinRequestInfo>> ListGroupJoinRequestsAsync(string groupId,
-            CancellationToken cancellationToken = default) =>
-            ReadList<GroupJoinRequestInfo>(await Api.GetAsync<string>($"/groups/{Id(groupId)}/join-requests",
-                cancellationToken: cancellationToken));
+        // Pending join requests of a group (owner or admin), newest first.
+        public static UniTask<PageResult<GroupJoinRequestInfo>> ListGroupJoinRequestsAsync(string groupId,
+            string cursor = null, int limit = 0, CancellationToken cancellationToken = default) =>
+            GetPageAsync<GroupJoinRequestInfo>($"/groups/{Id(groupId)}/join-requests",
+                PageQuery.With(null, cursor, limit), cancellationToken);
 
-        // Pending join requests the caller sent.
-        public static async UniTask<List<GroupJoinRequestInfo>> ListMyJoinRequestsAsync(
-            CancellationToken cancellationToken = default) =>
-            ReadList<GroupJoinRequestInfo>(await Api.GetAsync<string>("/groups/join-requests",
-                cancellationToken: cancellationToken));
+        // Pending join requests the caller sent, newest first.
+        public static UniTask<PageResult<GroupJoinRequestInfo>> ListMyJoinRequestsAsync(string cursor = null,
+            int limit = 0, CancellationToken cancellationToken = default) =>
+            GetPageAsync<GroupJoinRequestInfo>("/groups/join-requests", PageQuery.With(null, cursor, limit),
+                cancellationToken);
 
         public static UniTask AcceptJoinRequestAsync(string requestId, CancellationToken cancellationToken = default) =>
             Api.PostJsonAsync<string>($"/groups/join-requests/{Id(requestId)}/accept", "{}", cancellationToken);
@@ -237,7 +258,9 @@ namespace Frameworks.Scripts.Core.Social
 
         private static string ReadId(string json) => (string)JObject.Parse(json)["id"];
 
-        private static List<T> ReadList<T>(string json) =>
-            JsonConvert.DeserializeObject<List<T>>(json) ?? new List<T>();
+        private static async UniTask<PageResult<T>> GetPageAsync<T>(string url, Dictionary<string, string> query,
+            CancellationToken cancellationToken) =>
+            PageResult<T>.Parse(await Api.GetAsync<string>(url, queryParams: query,
+                cancellationToken: cancellationToken));
     }
 }

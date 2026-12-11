@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Service.PlayerModule.Models;
 using Service.PlayerModule.Policies;
 using Service.PlayerModule.Repositories;
+using Service.Shared;
 
 namespace Service.PlayerModule.Services;
 
@@ -43,11 +44,13 @@ public sealed class PlayerService(IPlayerRepository players, AppDbContext db, IU
     }
     
     // Active players whose name contains the text (case-insensitive), or the player with that exact ID, sorted by
-    // name, first page only. Leaves out the caller and players blocked either way; IsFriend marks the caller's
-    // friends.
-    public async Task<List<(Player Player, bool IsFriend)>> SearchPlayersAsync(string authId, string? query,
-        CancellationToken cancellationToken)
+    // name. Leaves out the caller and players blocked either way; IsFriend marks the caller's friends.
+    // Keyset: (Name, Id) ascending.
+    public async Task<Page<(Player Player, bool IsFriend)>> SearchPlayersAsync(string authId, string? query,
+        string? cursor, int? limit, CancellationToken cancellationToken)
     {
+        var take = Paging.ClampLimit(limit);
+        var after = Paging.Decode(cursor, 2);
         var callerId = await GetRequiredActivePlayerIdAsync(authId, cancellationToken);
         var text = query?.Trim() ?? string.Empty;
         var candidates = db.Players.AsNoTracking()
@@ -65,19 +68,27 @@ public sealed class PlayerService(IPlayerRepository players, AppDbContext db, IU
             var pattern = "%" + text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
             candidates = candidates.Where(p => EF.Functions.ILike(p.Name, pattern, "\\"));
         }
+        if (after is not null)
+        {
+            var name = after.String(0);
+            var id = after.Guid(1);
+            candidates = candidates.Where(p => string.Compare(p.Name, name) > 0
+                                               || (p.Name == name && p.Id > id));
+        }
 
         // EF's ToListAsync, named in full: LinqToDB has one with the same signature.
         var rows = await EntityFrameworkQueryableExtensions.ToListAsync(candidates
             .OrderBy(p => p.Name)
             .ThenBy(p => p.Id)
-            .Take(PlayerModelLimits.SearchPageSize)
+            .Take(take + 1)
             .Select(p => new
             {
                 Player = p,
                 IsFriend = db.Friends.Any(f =>
                     (f.PlayerId == callerId && f.FriendId == p.Id) || (f.PlayerId == p.Id && f.FriendId == callerId)),
             }), cancellationToken);
-        return rows.Select(r => (r.Player, r.IsFriend)).ToList();
+        return Paging.ToPage(rows, take, r => Paging.Encode(r.Player.Name, r.Player.Id))
+            .Map(r => (r.Player, r.IsFriend));
     }
 
     // Changes the player's own name, avatar and/or profile background; null leaves a field unchanged.
@@ -92,7 +103,7 @@ public sealed class PlayerService(IPlayerRepository players, AppDbContext db, IU
         if (name is not null)
         {
             name = name.Trim();
-            if (!profilePolicy.IsNameValid(name, out var nameError))
+            if (!profilePolicy.ValidatePlayerName(name, out var nameError))
                 throw new ServiceException(400, nameError ?? "This name is not allowed.");
             // The column sizes stay a hard cap, whatever the policy allows.
             if (name.Length > PlayerModelLimits.NameColumnMaxLength)

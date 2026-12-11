@@ -59,7 +59,7 @@ internal static class GroupViews
     // maxMembers: IGroupPolicy.MaxMembersPerGroup (GroupService.MaxMembersPerGroup).
     public static GroupView ToView(this Group group, int memberCount, int maxMembers, string? myRole = null) => new(
         group.Id, group.Name, group.Description, group.OwnerId, group.Owner.Name, memberCount,
-        maxMembers, UnixMs(group.CreatedAt), myRole, group.ChatRoomId, group.Visibility);
+        maxMembers, UnixMs(group.CreatedAt), myRole, group.ChatRoom?.Id ?? Guid.Empty, group.Visibility);
 
     public static GroupMemberView ToView(this GroupMember member) =>
         new(member.PlayerId, member.Player.Name, member.Role, UnixMs(member.JoinedAt));

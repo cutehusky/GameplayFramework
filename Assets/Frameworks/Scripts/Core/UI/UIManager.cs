@@ -11,7 +11,7 @@ using UnityEngine.EventSystems;
 
 namespace Frameworks.Scripts.Core.UI
 {
-    public class UIManager : AutoRegisterGlobalSingleton<UIManager>
+    public class UIManager : GlobalSingleton<UIManager>
     {
         public override void OnInstanceInitialize()
         {

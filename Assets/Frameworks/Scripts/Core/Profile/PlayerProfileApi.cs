@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.Auth.Services;
+using Frameworks.Scripts.Utils;
 using Newtonsoft.Json;
 
 namespace Frameworks.Scripts.Core.Profile
@@ -65,14 +66,15 @@ namespace Frameworks.Scripts.Core.Profile
             return JsonConvert.DeserializeObject<PlayerProfileInfo>(json);
         }
 
-        // Up to 20 active players whose name contains query (case-insensitive), or the player with that ID.
-        // Leaves out the caller and players blocked either way.
-        public static async UniTask<List<PlayerSearchResult>> SearchPlayersAsync(string query,
-            CancellationToken cancellationToken = default)
+        // One page of active players whose name contains query (case-insensitive), or the player with that ID,
+        // sorted by name. Leaves out the caller and players blocked either way.
+        public static async UniTask<PageResult<PlayerSearchResult>> SearchPlayersAsync(string query,
+            string cursor = null, int limit = 0, CancellationToken cancellationToken = default)
         {
-            var json = await Api.GetAsync<string>($"/players?q={Uri.EscapeDataString(query ?? string.Empty)}",
+            var parameters = new Dictionary<string, string> { ["q"] = query ?? string.Empty };
+            var json = await Api.GetAsync<string>("/players", queryParams: PageQuery.With(parameters, cursor, limit),
                 cancellationToken: cancellationToken);
-            return JsonConvert.DeserializeObject<List<PlayerSearchResult>>(json) ?? new List<PlayerSearchResult>();
+            return PageResult<PlayerSearchResult>.Parse(json);
         }
 
         // The options rarely change, so they are loaded once per run.

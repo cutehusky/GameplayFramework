@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.Auth.Services;
 using Frameworks.Scripts.Core.UI;
@@ -21,12 +20,11 @@ namespace Frameworks.Scripts.Core.Social
         private readonly ReactiveProperty<GroupInfo> _group = new(null);
         private readonly ReactiveProperty<string> _myRole = new(null);
         private readonly ReactiveProperty<GroupDetailTab> _tab = new(GroupDetailTab.Members);
-        private readonly ReactiveProperty<IReadOnlyList<GroupMemberInfo>> _members =
-            new(Array.Empty<GroupMemberInfo>());
-        private readonly ReactiveProperty<IReadOnlyList<GroupInvitationInfo>> _invitations =
-            new(Array.Empty<GroupInvitationInfo>());
-        private readonly ReactiveProperty<IReadOnlyList<GroupJoinRequestInfo>> _joinRequests =
-            new(Array.Empty<GroupJoinRequestInfo>());
+        private readonly PagedList<GroupMemberInfo> _members;
+        private readonly SortChoice _memberSort =
+            new((GroupSorts.Role, "Role"), (GroupSorts.Name, "Name"), (GroupSorts.Joined, "Joined"));
+        private readonly PagedList<GroupInvitationInfo> _invitations;
+        private readonly PagedList<GroupJoinRequestInfo> _joinRequests;
         private readonly ReactiveProperty<bool> _isEditOpen = new(false);
         private readonly ReactiveProperty<bool> _isInviteOpen = new(false);
         private readonly ReactiveProperty<bool> _isJoinOpen = new(false);
@@ -35,12 +33,21 @@ namespace Frameworks.Scripts.Core.Social
         private string _myPlayerId;
 
         public ReadOnlyReactiveProperty<GroupInfo> Group => _group;
+
+        // The group's chat (members only).
+        public void OpenChat()
+        {
+            if (_group.Value is { } group && _myRole.Value != null)
+                OpenGroupChatAsync(group.Id).Forget();
+        }
         // Owner, Admin, Member, or null when the player is not a member.
         public ReadOnlyReactiveProperty<string> MyRole => _myRole;
         public ReadOnlyReactiveProperty<GroupDetailTab> Tab => _tab;
-        public ReadOnlyReactiveProperty<IReadOnlyList<GroupMemberInfo>> Members => _members;
-        public ReadOnlyReactiveProperty<IReadOnlyList<GroupInvitationInfo>> Invitations => _invitations;
-        public ReadOnlyReactiveProperty<IReadOnlyList<GroupJoinRequestInfo>> JoinRequests => _joinRequests;
+        // In the member sort order (by role by default: owner, admins, members); page by page.
+        public PagedList<GroupMemberInfo> Members => _members;
+        // Pending, newest first (owner and admins only).
+        public PagedList<GroupInvitationInfo> Invitations => _invitations;
+        public PagedList<GroupJoinRequestInfo> JoinRequests => _joinRequests;
         public ReadOnlyReactiveProperty<bool> IsEditOpen => _isEditOpen;
         // The "Invite" dialog (owner and admins).
         public ReadOnlyReactiveProperty<bool> IsInviteOpen => _isInviteOpen;
@@ -65,6 +72,12 @@ namespace Frameworks.Scripts.Core.Social
 
         public GroupDetailPageViewModel()
         {
+            _members = new PagedList<GroupMemberInfo>((cursor, token) =>
+                GroupApi.ListMembersAsync(_groupId, cursor, sort: _memberSort.Value, cancellationToken: token));
+            _invitations = new PagedList<GroupInvitationInfo>((cursor, token) =>
+                GroupApi.ListGroupInvitationsAsync(_groupId, cursor, cancellationToken: token));
+            _joinRequests = new PagedList<GroupJoinRequestInfo>((cursor, token) =>
+                GroupApi.ListGroupJoinRequestsAsync(_groupId, cursor, cancellationToken: token));
             Disposables.Add(_group);
             Disposables.Add(_myRole);
             Disposables.Add(_tab);
@@ -82,7 +95,14 @@ namespace Frameworks.Scripts.Core.Social
             Disposables.Add(InviteeId);
             Disposables.Add(InviteMessage);
             Disposables.Add(JoinMessage);
+            Disposables.Add(_memberSort);
+            ShowSort();
         }
+
+        // Only the members tab can be sorted.
+        protected override SortChoice CurrentSort => _tab.Value == GroupDetailTab.Members ? _memberSort : null;
+
+        protected override async UniTask ReloadForSortAsync() => await LoadAsync(token => _members.ReloadAsync(token));
 
         // Called right after the page is shown (UIManager.ShowPage<GroupDetailPage>().Open(id)).
         public void Open(string groupId)
@@ -99,13 +119,16 @@ namespace Frameworks.Scripts.Core.Social
             {
                 _myPlayerId ??= (await AuthService.Instance.GetPlayerSessionAsync(cancellationToken: token))?.PlayerId;
                 var group = await GroupApi.GetGroupAsync(_groupId, token);
-                var members = await GroupApi.ListMembersAsync(_groupId, token);
                 _group.Value = group;
-                _members.Value = members;
-                _myRole.Value = members.Find(m => m.PlayerId == _myPlayerId)?.Role;
+                // Set before the members load, so their rows show the right actions.
+                _myRole.Value = group.MyRole;
+                await _members.ReloadAsync(token);
 
                 if (!CanManage && _tab.Value != GroupDetailTab.Members)
+                {
                     _tab.Value = GroupDetailTab.Members;
+                    ShowSort();
+                }
                 await LoadTabAsync(token);
             });
         }
@@ -115,6 +138,7 @@ namespace Frameworks.Scripts.Core.Social
             if (IsBusy.CurrentValue || _tab.Value == tab || (tab != GroupDetailTab.Members && !CanManage))
                 return;
             _tab.Value = tab;
+            ShowSort();
             LoadAsync(LoadTabAsync).Forget();
         }
 
@@ -123,10 +147,27 @@ namespace Frameworks.Scripts.Core.Social
             switch (_tab.Value)
             {
                 case GroupDetailTab.Invitations:
-                    _invitations.Value = await GroupApi.ListGroupInvitationsAsync(_groupId, token);
+                    await _invitations.ReloadAsync(token);
                     break;
                 case GroupDetailTab.JoinRequests:
-                    _joinRequests.Value = await GroupApi.ListGroupJoinRequestsAsync(_groupId, token);
+                    await _joinRequests.ReloadAsync(token);
+                    break;
+            }
+        }
+
+        // The list of the current tab, for the page's list view.
+        public void LoadMore()
+        {
+            switch (_tab.Value)
+            {
+                case GroupDetailTab.Members when _members.CanLoadMore:
+                    LoadMoreAsync(_members).Forget();
+                    break;
+                case GroupDetailTab.Invitations when _invitations.CanLoadMore:
+                    LoadMoreAsync(_invitations).Forget();
+                    break;
+                case GroupDetailTab.JoinRequests when _joinRequests.CanLoadMore:
+                    LoadMoreAsync(_joinRequests).Forget();
                     break;
             }
         }
@@ -289,7 +330,7 @@ namespace Frameworks.Scripts.Core.Social
         public async UniTask CancelInvitationAsync(GroupInvitationInfo invitation)
         {
             if (await RunAsync(token => GroupApi.CancelInvitationAsync(invitation.Id, token)))
-                _invitations.Value = Without(_invitations.Value, item => item.Id == invitation.Id);
+                _invitations.RemoveAll(item => item.Id == invitation.Id);
         }
 
         // ---- Join requests ----
@@ -298,7 +339,7 @@ namespace Frameworks.Scripts.Core.Social
         {
             if (await RunAsync(token => GroupApi.AcceptJoinRequestAsync(request.Id, token)))
             {
-                _joinRequests.Value = Without(_joinRequests.Value, item => item.Id == request.Id);
+                _joinRequests.RemoveAll(item => item.Id == request.Id);
                 await AfterChangeAsync();
             }
         }
@@ -306,7 +347,7 @@ namespace Frameworks.Scripts.Core.Social
         public async UniTask RejectJoinRequestAsync(GroupJoinRequestInfo request)
         {
             if (await RunAsync(token => GroupApi.RejectJoinRequestAsync(request.Id, token)))
-                _joinRequests.Value = Without(_joinRequests.Value, item => item.Id == request.Id);
+                _joinRequests.RemoveAll(item => item.Id == request.Id);
         }
 
         // ---- Helpers ----
@@ -322,13 +363,6 @@ namespace Frameworks.Scripts.Core.Social
         {
             GroupApi.NotifyChanged();
             Back();
-        }
-
-        private static IReadOnlyList<T> Without<T>(IReadOnlyList<T> items, Predicate<T> match)
-        {
-            var list = new List<T>(items);
-            list.RemoveAll(match);
-            return list;
         }
     }
 }

@@ -49,6 +49,10 @@ message GetPlayerRequest {
 
 message SearchPlayersRequest {
   string query = 1;
+  // Page size: 0 means 20, at most 100.
+  int32 limit = 2;
+  // Empty for the first page, otherwise next_cursor of the previous reply.
+  string cursor = 3;
 }
 
 message PlayerSearchResult {
@@ -59,6 +63,8 @@ message PlayerSearchResult {
 
 message PlayerSearchList {
   repeated PlayerSearchResult players = 1;
+  // Pass as cursor to get the next page; empty on the last page.
+  string next_cursor = 2;
 }
 
 message PlayerReply {

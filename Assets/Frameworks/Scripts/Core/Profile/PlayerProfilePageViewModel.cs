@@ -116,6 +116,10 @@ namespace Frameworks.Scripts.Core.Profile
                 Apply(updated);
         }
 
+        // Opens the direct chat with this player (BackendPageViewModel.OpenDirectChatAsync).
+        public UniTask OpenChatAsync() =>
+            _isOwn.Value || _profile.Value is not { } profile ? UniTask.CompletedTask : OpenDirectChatAsync(profile.Id);
+
         public void CopyPlayerId()
         {
             var id = _profile.Value?.Id;

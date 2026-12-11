@@ -19,6 +19,11 @@ namespace Frameworks.Scripts.UI
         public static readonly Color TabIdleHoverColor = new(1f, 1f, 1f, 0.025f);
         public static readonly Color TabIdlePressedColor = new(1f, 1f, 1f, 0.012f);
         public static readonly Color TabIdleTextColor = new(0.72f, 0.75f, 0.82f, 1f);
+        // Tabs while they can't be clicked (e.g. while the page loads): the selected one keeps a muted accent
+        // fill its dark label stays readable on; idle labels fade.
+        public static readonly Color AccentDisabledColor = new(0.66f, 0.5f, 0.32f, 1f);
+        public static readonly Color AccentDisabledTextColor = new(0.125f, 0.086f, 0.055f, 0.8f);
+        public static readonly Color TabIdleDisabledTextColor = new(0.72f, 0.75f, 0.82f, 0.4f);
 
         // For player-written text (names, messages, notes) placed in a rich-text label: a zero-width space
         // after each '<' stops TextMeshPro from reading it as a tag.
@@ -79,13 +84,18 @@ namespace Frameworks.Scripts.UI
             colors.selectedColor = colors.normalColor;
             colors.highlightedColor = selected ? AccentHoverColor : TabIdleHoverColor;
             colors.pressedColor = selected ? AccentPressedColor : TabIdlePressedColor;
+            // The prefab's disabled tint is dark: on the accent fill it hid the label while the page loaded.
+            colors.disabledColor = selected ? AccentDisabledColor : TabIdleColor;
             tab.colors = colors;
             var label = tab.GetComponentInChildren<TMP_Text>(true);
             if (label != null)
-            {
-                label.color = selected ? AccentTextColor : TabIdleTextColor;
                 label.fontStyle = selected ? FontStyles.Bold : FontStyles.Normal;
-            }
+            var labelColor = tab.GetComponent<TabLabelColor>();
+            if (labelColor == null)
+                labelColor = tab.gameObject.AddComponent<TabLabelColor>();
+            labelColor.Set(label,
+                selected ? AccentTextColor : TabIdleTextColor,
+                selected ? AccentDisabledTextColor : TabIdleDisabledTextColor);
         }
 
         // For destructive actions: the first click asks for confirmation, a second click within 3 seconds runs it.

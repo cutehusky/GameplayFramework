@@ -1,5 +1,4 @@
 ﻿using System.ComponentModel.DataAnnotations;
-using Service.ChatModule.Models;
 using Service.SocialModule.Models;
 
 namespace Service.PlayerModule.Models;
@@ -22,7 +21,16 @@ public class Player
     public List<GroupMember> GroupMemberships { get; set; } = new();
     
     public required PlayerStatus Status { get; set; } = PlayerStatus.Active;
-    public List<ChatRoom> ChatRooms { get; set; } = new();
+    
+    public bool CanReceiveFriendRequests { get; set; } = true;
+    
+    // cant create new direct message rooms with players who are not friends, if false.
+    // don't block existing direct message rooms with non-friends, if false.
+    public bool CanReceiveMessagesFromNonFriends { get; set; } = true;
+    public bool CanJoinToIndividualGroupChatRooms { get; set; } = true;
+    
+    public bool CanReceiveGroupInvites { get; set; } = true;
+    public bool CanOtherPlayersSeeFriends { get; set; } = true;
 }
 
 public enum PlayerStatus
