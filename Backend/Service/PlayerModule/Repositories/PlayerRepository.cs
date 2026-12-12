@@ -52,27 +52,11 @@ public sealed class PlayerRepository(
     public async Task<Player?> FindByAuthIdAsync(string authId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var authKey = $"player:auth:{authId}:profile";
 
-        try
-        {
-            var cached = await redis.GetDatabase().StringGetAsync(authKey).WaitAsync(cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!cached.IsNull)
-            {
-                var profile = JsonSerializer.Deserialize<CachedPlayer>((string)cached!);
-                if (profile is null || profile.Name is null || profile.AuthId != authId)
-                    // should never happen, but if it does, fall back to the database and refresh the cache.
-                    throw new JsonException("Cached player profile is invalid.");
-
-                return profile.ToPlayer();
-            }
-        }
-        catch (Exception exception) when (exception is RedisException or JsonException)
-        {
-            logger.LogWarning(exception, "Could not read cached profile for player {authId}; using database.", authId);
-        }
-
+        var cached = await FindCachedByAuthIdAsync(redis.GetDatabase(), authId, cancellationToken);
+        if (cached is not null)
+            return cached;
+        
         cancellationToken.ThrowIfCancellationRequested();
         var player = await db.Players.AsNoTracking()
             .SingleOrDefaultAsync(player => player.AuthId == authId, cancellationToken);
@@ -81,69 +65,99 @@ public sealed class PlayerRepository(
         if (player is null)
             return null;
 
-        var payload = JsonSerializer.Serialize(CachedPlayer.From(player));
-        try
-        {
-            await redis.GetDatabase().StringSetAsync(authKey, payload, ProfileTtl).WaitAsync(cancellationToken);
-            
-            var playerKey = $"player:{player.Id:D}:profile";
-            await redis.GetDatabase().StringSetAsync(playerKey, payload, ProfileTtl).WaitAsync(cancellationToken);
-        }
-        catch (RedisException exception)
-        {
-            logger.LogWarning(exception, "Could not cache profile for player {PlayerId}.", player.Id);
-        }
-
+        await WriteCachePlayerAsync(redis.GetDatabase(), player, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         return player;
     }
 
     public async Task<Player?> FindByIdAsync(Guid playerId, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        var key = $"player:{playerId:D}:profile";
+        var players = await FindByIdsAsync([playerId], cancellationToken);
+        return players.GetValueOrDefault(playerId);
+    }
 
+    public async Task<IReadOnlyDictionary<Guid, Player>> FindByIdsAsync(IEnumerable<Guid> playerIds,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var ids = playerIds.Distinct().ToArray();
+        var players = new Dictionary<Guid, Player>(ids.Length);
+        var cache = redis.GetDatabase();
+        // Pipeline individual reads so player keys can be spread across Redis Cluster slots.
+        var cached = await Task.WhenAll(ids.Select(id => ReadCachedPlayerByIdAsync(cache, id, cancellationToken)));
+        foreach (var player in cached.OfType<Player>())
+            players.Add(player.Id, player);
+
+        var missing = ids.Where(id => !players.ContainsKey(id)).ToArray();
+        if (missing.Length == 0)
+            return players;
+        
+        cancellationToken.ThrowIfCancellationRequested();
+        var loaded = await db.Players.AsNoTracking().Where(p => missing.Contains(p.Id))
+            .ToListAsync(cancellationToken);
+        foreach (var player in loaded)
+            players.Add(player.Id, player);
+        
+        await Task.WhenAll(loaded.Select(player => WriteCachePlayerAsync(cache, player, cancellationToken)));
+        return players;
+    }
+    
+    private async Task<Player?> FindCachedByAuthIdAsync(IDatabase cache, string authId, CancellationToken cancellationToken)
+    {
+        var authKey = $"player:auth:{authId}:profile";
         try
         {
-            var cached = await redis.GetDatabase().StringGetAsync(key).WaitAsync(cancellationToken);
+            var cached = await redis.GetDatabase().StringGetAsync(authKey).WaitAsync(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            if (!cached.IsNull)
-            {
-                var profile = JsonSerializer.Deserialize<CachedPlayer>((string)cached!);
-                if (profile is null || profile.Id != playerId || profile.Name is null)
-                    throw new JsonException("Cached player profile is invalid.");
-
-                return profile.ToPlayer();
-            }
+            if (cached.IsNull)
+                return null;
+            var cachedPlayer = JsonSerializer.Deserialize<CachedPlayer>((string)cached!);
+            if (cachedPlayer is null || cachedPlayer.Name is null || cachedPlayer.AuthId != authId)
+                // should never happen, but if it does, fall back to the database and refresh the cache.
+                throw new JsonException("Cached player profile is invalid.");
+            return cachedPlayer.ToPlayer();
         }
         catch (Exception exception) when (exception is RedisException or JsonException)
         {
-            logger.LogWarning(exception, "Could not read cached profile for player {PlayerId}; using database.", playerId);
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        var player = await db.Players.AsNoTracking()
-            .SingleOrDefaultAsync(player => player.Id == playerId, cancellationToken);
-
-        cancellationToken.ThrowIfCancellationRequested();
-        if (player is null)
+            logger.LogWarning(exception, "Could not read cached profile for player auth id {authId}; using database.", authId);
             return null;
+        }
+    }
 
+    private async Task<Player?> ReadCachedPlayerByIdAsync(IDatabase cache, Guid playerId, CancellationToken token)
+    {
+        var playerKey = $"player:{playerId:D}:profile";
+        try
+        {
+            var cached = await cache.StringGetAsync(playerKey).WaitAsync(token);
+            if (cached.IsNull)
+                return null;
+            var cachedPlayer = JsonSerializer.Deserialize<CachedPlayer>(cached.ToString());
+            if (cachedPlayer is null || cachedPlayer.Id != playerId || cachedPlayer.Name is null)
+                // should never happen, but if it does, fall back to the database and refresh the cache.
+                throw new JsonException("Cached player profile is invalid.");
+            return cachedPlayer.ToPlayer();
+        }
+        catch (Exception exception) when (exception is RedisException or JsonException)
+        {
+            logger.LogWarning(exception, "Could not read cached profile for player id {PlayerId}; using database.", playerId);
+            return null;
+        }
+    }
+
+    private async Task WriteCachePlayerAsync(IDatabase cache, Player player, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         var payload = JsonSerializer.Serialize(CachedPlayer.From(player));
         try
         {
-            await redis.GetDatabase().StringSetAsync(key, payload, ProfileTtl).WaitAsync(cancellationToken);
-            
-            var authKey = $"player:auth:{player.AuthId}:profile";
-            await redis.GetDatabase().StringSetAsync(authKey, payload, ProfileTtl).WaitAsync(cancellationToken);
+            await Task.WhenAll(cache.StringSetAsync($"player:{player.Id:D}:profile", payload, ProfileTtl),
+                cache.StringSetAsync($"player:auth:{player.AuthId}:profile", payload, ProfileTtl)).WaitAsync(token);
         }
         catch (RedisException exception)
         {
-            logger.LogWarning(exception, "Could not cache profile for player {PlayerId}.", playerId);
+            logger.LogWarning(exception, "Could not cache profile for player {PlayerId}.", player.Id);
         }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        return player;
     }
 
     // Deletes both cache keys directly, so it works even when the cached entry is missing,
@@ -153,11 +167,9 @@ public sealed class PlayerRepository(
     {
         try
         {
-            await redis.GetDatabase().KeyDeleteAsync(
-            [
-                $"player:{playerId:D}:profile",
-                $"player:auth:{authId}:profile"
-            ]).WaitAsync(cancellationToken);
+            var cache = redis.GetDatabase();
+            await Task.WhenAll(cache.KeyDeleteAsync($"player:{playerId:D}:profile"),
+                cache.KeyDeleteAsync($"player:auth:{authId}:profile")).WaitAsync(cancellationToken);
         }
         catch (RedisException exception)
         {

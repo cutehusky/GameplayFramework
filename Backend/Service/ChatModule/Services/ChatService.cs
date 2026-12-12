@@ -1,9 +1,14 @@
-﻿using Microsoft.EntityFrameworkCore;
+﻿using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Threading.Channels;
+using Microsoft.EntityFrameworkCore;
 using Service.ChatModule.Models;
 using Service.ChatModule.Policies;
+using Service.ChatModule.Types;
 using Service.PlayerModule.Repositories;
 using Service.Shared;
 using Service.SocialModule.Models;
+using StackExchange.Redis;
 
 namespace Service.ChatModule.Services;
 
@@ -14,7 +19,7 @@ namespace Service.ChatModule.Services;
 // new, edited and deleted messages.
 public class ChatService(
     AppDbContext db, IPlayerRepository playerRepo, IChatPolicy chatPolicy, ChatRoomMembershipCache membershipCache,
-    ChatRecentMessageCache recentMessageCache)
+    ChatRecentMessageCache recentMessageCache, IConnectionMultiplexer redis)
 {
     // ---- Rooms ----
 
@@ -151,37 +156,186 @@ public class ChatService(
 
     // ---- Messages ----
 
-    // Newest first, deleted messages included (views blank their content). Keyset: Id descending
-    // (version 7 IDs sort by time).
+    // History runs backward by sequence. Catch-up runs forward from the last sequence received.
     public async Task<Page<Message>> GetChatMessagesAsync(
         Guid playerId,
         Guid chatroomId,
         string? cursor,
         int? limit,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool forward = false)
     {
         var take = Paging.ClampLimit(limit);
-        var after = Paging.Decode(cursor, 1);
-        await RequireMessageReadAccessAsync(playerId, chatroomId, cancellationToken);
+        var seqId = int.TryParse(cursor, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+            ? number
+            : Paging.Decode(cursor, 1)?.Int(0);
+        if (seqId is < 0)
+            throw Paging.Invalid();
+        await AuthorizeMessageReadAsync(playerId, chatroomId, cancellationToken);
 
-        var query = db.Messages
-            .AsNoTracking()
-            .Include(m => m.Sender)
-            .Where(m => m.RoomId == chatroomId);
-        if (after is not null)
+        var query = db.Messages.AsNoTracking().Where(m => m.RoomId == chatroomId);
+        if (forward)
         {
-            var id = after.Guid(0);
-            query = query.Where(m => m.Id < id);
+            var after = seqId ?? 0;
+            var newer = await query
+                .Include(m => m.Sender)
+                .Where(m => m.SeqId > after)
+                .OrderBy(m => m.SeqId)
+                .Take(take + 1).ToListAsync(cancellationToken);
+            return Paging.ToPage(newer, take, MessageCursor);
+        }
+        ChatRecentMessageCache.Snapshot? observed = null;
+        if (seqId is { } before)
+        {
+            query = query.Where(m => m.SeqId < before);
+        }
+        else
+        {
+            observed = await recentMessageCache.GetRecentAsync(chatroomId, take + 1, cancellationToken);
+            if (observed is { Messages.Count: > 0 } &&
+                await GetCachedHistoryAsync(query, observed.Messages, take, cancellationToken) is { } cached)
+                return cached;
         }
         var rows = await query
-            .OrderByDescending(m => m.Id)
+            .Include(m => m.Sender)
+            .OrderByDescending(m => m.SeqId)
             .Take(take + 1)
             .ToListAsync(cancellationToken);
-        return Paging.ToPage(rows, take, m => Paging.Encode(m.Id));
+        if (observed is not null && (observed.Messages.Count > 0 || rows.Count > 0))
+            await recentMessageCache.RepairAsync(chatroomId, observed, rows, rows.Count <= take, cancellationToken);
+        return Paging.ToPage(rows, take, MessageCursor);
     }
 
-    // Returns the stored message (Sender loaded).
-    public async Task<Message> SendMessageAsync(
+    private static string MessageCursor(Message message) => message.SeqId.ToString(CultureInfo.InvariantCulture);
+
+    private async Task<Page<Message>?> GetCachedHistoryAsync(IQueryable<Message> query, List<Message> cached, int take,
+        CancellationToken token)
+    {
+        // Check lightweight row versions so a missed Redis write cannot expose stale or soft-deleted text.
+        var versions = await query
+            .OrderByDescending(m => m.SeqId)
+            .Take(take + 1)
+            .Select(m => new { m.Id, m.SeqId, m.EditedAt, m.DeletedAt })
+            .ToListAsync(token);
+        var count = Math.Min(versions.Count, take);
+        if (cached.Count < count || cached.Count > versions.Count
+            || cached.Take(count).Where((m, i) =>
+                m.Id != versions[i].Id || m.SeqId != versions[i].SeqId ||
+                m.EditedAt != versions[i].EditedAt || m.DeletedAt != versions[i].DeletedAt).Any())
+            return null;
+
+        if (cached.Count > count)
+            cached.RemoveRange(count, cached.Count - count);
+        var senderIds = cached
+            .Where(m => m.SenderId.HasValue)
+            .Select(m => m.SenderId!.Value);
+        var senders = await playerRepo.FindByIdsAsync(senderIds, token);
+        foreach (var message in cached)
+            if (message.SenderId is { } senderId)
+                message.Sender = senders.GetValueOrDefault(senderId);
+        return new Page<Message>(cached, versions.Count > take ? MessageCursor(cached[^1]) : null);
+    }
+
+    public async IAsyncEnumerable<ChatRoomEvent> ListenAsync(Guid playerId, Guid roomId,
+        [EnumeratorCancellation] CancellationToken token)
+    {
+        var channel = RedisChannel.Literal(ChatRecentMessageCache.EventChannel(roomId));
+        var subscriber = redis.GetSubscriber();
+        var queue = Channel.CreateBounded<RedisValue>(128);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+        lifetime.CancelAfter(TimeSpan.FromMinutes(5));
+
+        redis.ConnectionFailed += ConnectionFailed;
+        ChannelMessageQueue? subscription = null;
+        try
+        {
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                subscription = await subscriber.SubscribeAsync(channel);
+                subscription.OnMessage(Receive);
+            }
+            catch (RedisException)
+            {
+                throw new ChatException(503, "The chat stream is temporarily unavailable.");
+            }
+
+            if (await membershipCache.IsMemberAsync(roomId, playerId, token) is not true)
+                throw new ChatException(503, "The chat stream requires a current room access grant. Try again.");
+            var sequence = await recentMessageCache.GetLatestSequenceAsync(roomId, token);
+            yield return new ChatRoomEvent("ready", LastSeqId: sequence);
+
+            while (!lifetime.IsCancellationRequested)
+            {
+                using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                heartbeat.CancelAfter(TimeSpan.FromSeconds(15));
+                var hasEvent = false;
+                try
+                {
+                    if (!await queue.Reader.WaitToReadAsync(heartbeat.Token))
+                        yield break;
+                    hasEvent = true;
+                }
+                catch (OperationCanceledException) when (heartbeat.IsCancellationRequested) { }
+                if (lifetime.IsCancellationRequested)
+                    yield break;
+                var signal = hasEvent && queue.Reader.TryRead(out var payload)
+                    ? ChatRecentMessageCache.DecodeEvent(payload) : null;
+                if (signal is { Kind: ChatRoomSignal.MemberLeft } && signal.PlayerId == playerId)
+                    yield break;
+                if (await membershipCache.IsMemberAsync(roomId, playerId, token) is not true)
+                    yield break;
+
+                if (!hasEvent)
+                {
+                    var latest = await recentMessageCache.GetLatestSequenceAsync(roomId, token);
+                    sequence = Math.Max(sequence, latest);
+                    yield return new ChatRoomEvent("heartbeat", LastSeqId: sequence);
+                }
+                else if (signal is { Kind: ChatRoomSignal.MemberJoined or ChatRoomSignal.MemberLeft,
+                             PlayerId: { } memberId, GroupId: { } groupId })
+                {
+                    sequence = Math.Max(sequence, signal.LastSeqId);
+                    yield return new ChatRoomEvent(signal.Kind, LastSeqId: sequence, PlayerId: memberId, GroupId: groupId);
+                }
+                else if (signal?.Message is { } message && message.RoomId == roomId)
+                {
+                    var senderName = message.SenderId is { } senderId
+                        ? (await playerRepo.FindByIdAsync(senderId, token))?.Name
+                        : null;
+                    sequence = Math.Max(sequence, signal.LastSeqId);
+                    yield return new ChatRoomEvent(signal.Kind, message.ToMessage(), sequence, senderName);
+                }
+            }
+        }
+        finally
+        {
+            redis.ConnectionFailed -= ConnectionFailed;
+            queue.Writer.TryComplete();
+            if (subscription is not null)
+            {
+                try { await subscription.UnsubscribeAsync(); }
+                catch (RedisException) { }
+            }
+        }
+
+        yield break;
+
+        void Receive(ChannelMessage message)
+        {
+            if (!queue.Writer.TryWrite(message.Message))
+                queue.Writer.TryComplete();
+        }
+
+        void ConnectionFailed(object? _, ConnectionFailedEventArgs args)
+        {
+            if (args.ConnectionType == ConnectionType.Subscription)
+                queue.Writer.TryComplete();
+        }
+    }
+
+    // Returns the stored message ID, timestamp, and room sequence.
+    public async Task<SentMessage> SendMessageAsync(
         Guid playerId,
         Guid chatroomId,
         MessageContentType contentType,
@@ -192,7 +346,7 @@ public class ChatService(
         await chatPolicy.CheckSendMessageAsync(playerId, chatroomId, cancellationToken);
 
         var messageId = Guid.CreateVersion7();
-        var cachePrepared = await recentMessageCache.PrepareSendAsync(chatroomId, messageId, cancellationToken);
+        await recentMessageCache.PrepareSendAsync(chatroomId, messageId, cancellationToken);
         // Updating the room row serializes sequence allocation for concurrent sends.
         var inserted = await db.Messages.FromSqlRaw($$"""
             WITH updated_room AS (
@@ -227,10 +381,8 @@ public class ChatService(
         var message = inserted.SingleOrDefault()
             ?? throw new ChatException(409, "This chat room is closed.");
 
-        if (cachePrepared)
-            await recentMessageCache.AddAsync(chatroomId, message);
-        message.Sender = await playerRepo.FindByIdAsync(playerId, cancellationToken);
-        return message;
+        await recentMessageCache.AddAsync(chatroomId, message);
+        return new SentMessage(message.Id, message.Timestamp, message.SeqId);
     }
 
     // The sender only. Returns the message ID and the stored edit timestamp.
@@ -243,7 +395,7 @@ public class ChatService(
         CancellationToken cancellationToken)
     {
         ValidateContent(newContent, contentType);
-        var rows = await db.Database.SqlQueryRaw<CachedMessageEdit>($$"""
+        var rows = await db.Messages.FromSqlRaw($$"""
             UPDATE "{{nameof(AppDbContext.Messages)}}" m
             SET "{{nameof(Message.Content)}}" = {0},
                 "{{nameof(Message.EditedAt)}}" = GREATEST(clock_timestamp(), m."{{nameof(Message.EditedAt)}}" + interval '1 microsecond')
@@ -271,14 +423,12 @@ public class ChatService(
                          ))
                     )
               )
-            RETURNING m."{{nameof(Message.Id)}}" AS "{{nameof(CachedMessageEdit.Id)}}",
-                      m."{{nameof(Message.SeqId)}}" AS "{{nameof(CachedMessageEdit.SeqId)}}",
-                      m."{{nameof(Message.EditedAt)}}" AS "{{nameof(CachedMessageEdit.EditedAt)}}"
-            """, newContent, messageId, chatroomId, playerId, (int)contentType).ToListAsync(cancellationToken);
+            RETURNING m.*
+            """, newContent, messageId, chatroomId, playerId, (int)contentType).AsNoTracking().ToListAsync(cancellationToken);
         var edited = rows.SingleOrDefault()
             ?? throw new ChatException(404, "Message not found, or you are not the sender");
-        await recentMessageCache.UpdateAsync(chatroomId, edited.Id, edited.SeqId, newContent, edited.EditedAt, deletedAt: null);
-        return new EditedMessage(edited.Id, edited.EditedAt);
+        await recentMessageCache.UpdateAsync(chatroomId, edited);
+        return new EditedMessage(edited.Id, edited.EditedAt!.Value);
     }
 
     // The sender only. The message stays in the history as deleted, without its content.
@@ -288,7 +438,7 @@ public class ChatService(
         Guid messageId,
         CancellationToken cancellationToken)
     {
-        var rows = await db.Database.SqlQueryRaw<CachedMessageDeletion>($$"""
+        var rows = await db.Messages.FromSqlRaw($$"""
             UPDATE "{{nameof(AppDbContext.Messages)}}" m
             SET "{{nameof(Message.DeletedAt)}}" = clock_timestamp()
             WHERE m."{{nameof(Message.Id)}}" = {0}
@@ -314,20 +464,14 @@ public class ChatService(
                          ))
                     )
               )
-            RETURNING m."{{nameof(Message.SeqId)}}" AS "{{nameof(CachedMessageDeletion.SeqId)}}",
-                      m."{{nameof(Message.EditedAt)}}" AS "{{nameof(CachedMessageDeletion.EditedAt)}}",
-                      m."{{nameof(Message.DeletedAt)}}" AS "{{nameof(CachedMessageDeletion.DeletedAt)}}"
-            """, messageId, chatroomId, playerId).ToListAsync(cancellationToken);
+            RETURNING m.*
+            """, messageId, chatroomId, playerId).AsNoTracking().ToListAsync(cancellationToken);
         var deleted = rows.SingleOrDefault()
             ?? throw new ChatException(404, "Message not found, or you are not the sender");
-        await recentMessageCache.UpdateAsync(chatroomId, messageId, deleted.SeqId, content: null, deleted.EditedAt,
-            deleted.DeletedAt);
+        await recentMessageCache.UpdateAsync(chatroomId, deleted);
     }
 
     // ---- Helpers ----
-
-    private sealed record CachedMessageEdit(Guid Id, int SeqId, DateTime EditedAt);
-    private sealed record CachedMessageDeletion(int SeqId, DateTime? EditedAt, DateTime DeletedAt);
 
     private void ValidateContent(string? content, MessageContentType contentType)
     {
@@ -349,13 +493,17 @@ public class ChatService(
         return null;
     }
 
-    private async Task RequireMessageReadAccessAsync(Guid playerId, Guid chatroomId, CancellationToken token)
+    public async Task AuthorizeMessageReadAsync(Guid playerId, Guid chatroomId, CancellationToken token)
     {
         var cached = await membershipCache.IsMemberAsync(chatroomId, playerId, token);
         if (cached is true)
             return;
 
-        if (cached is null)
+        if (cached is false)
+            throw new ChatException(404, "Chat room not found.");
+
+        var reservation = await membershipCache.ReserveAsync(chatroomId, playerId, token);
+        if (reservation is null)
         {
             if (!await JoinedRooms(playerId).AnyAsync(room => room.Id == chatroomId, token))
                 throw new ChatException(404, "Chat room not found.");
@@ -379,11 +527,11 @@ public class ChatService(
                   ))
               )
             """, chatroomId, playerId).ToListAsync(token);
-        if (visible.Count == 0)
-            throw new ChatException(404, "Chat room not found.");
-
-        await membershipCache.RememberAsync(chatroomId, playerId, token);
+        var isMember = visible.Count > 0;
         await transaction.CommitAsync(token);
+        await membershipCache.RememberAsync(chatroomId, playerId, reservation, isMember, token);
+        if (!isMember)
+            throw new ChatException(404, "Chat room not found.");
     }
 
     private IQueryable<ChatRoom> JoinedRooms(Guid playerId) => db.ChatRooms

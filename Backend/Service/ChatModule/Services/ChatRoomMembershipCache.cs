@@ -6,7 +6,9 @@ namespace Service.ChatModule.Services;
 public sealed class ChatRoomMembershipCache(IDatabase redis, ILogger<ChatRoomMembershipCache> logger)
 {
     private const string Member = "member";
+    private const string NonMember = "non_member";
     private const int MemberTtlSeconds = 60;
+    private const int NonMemberTtlSeconds = 5;
     private static readonly TimeSpan PendingTtl = TimeSpan.FromSeconds(5);
 
     private const string ConfirmMembership = """
@@ -16,12 +18,21 @@ public sealed class ChatRoomMembershipCache(IDatabase redis, ILogger<ChatRoomMem
         return 0
         """;
 
-    // Null signals a Redis failure, so the caller can use the database alone.
+    private const string ClearDenial = """
+        local value = redis.call('GET', KEYS[1])
+        if value and value ~= ARGV[1] then return redis.call('DEL', KEYS[1]) end
+        return 0
+        """;
+
+    // Missing keys, pending lookups, and Redis failures all require a database check.
     internal async Task<bool?> IsMemberAsync(Guid roomId, Guid playerId, CancellationToken token)
     {
         try
         {
-            return await redis.StringGetAsync(Key(roomId, playerId), CommandFlags.DemandMaster).WaitAsync(token) == Member;
+            var value = await redis.StringGetAsync(Key(roomId, playerId), CommandFlags.DemandMaster).WaitAsync(token);
+            if (value == Member)
+                return true;
+            return value == NonMember ? false : null;
         }
         catch (RedisException exception)
         {
@@ -30,23 +41,46 @@ public sealed class ChatRoomMembershipCache(IDatabase redis, ILogger<ChatRoomMem
         }
     }
 
-    // Called while the database holds the membership row against deletion. The token stops a delayed
-    // confirmation from restoring a key after a concurrent revocation removed it.
-    internal async Task RememberAsync(Guid roomId, Guid playerId, CancellationToken token)
+    // Reserve the key before reading PostgreSQL so membership changes can invalidate in-flight fills.
+    internal async Task<string?> ReserveAsync(Guid roomId, Guid playerId, CancellationToken token)
     {
-        var key = Key(roomId, playerId);
         var pending = Guid.NewGuid().ToString("N");
         try
         {
-            if (await redis.StringSetAsync(key, pending, PendingTtl, when: When.NotExists).WaitAsync(token))
-            {
-                await redis.ScriptEvaluateAsync(ConfirmMembership, [key], [pending, Member, MemberTtlSeconds])
-                    .WaitAsync(token);
-            }
+            return await redis.StringSetAsync(Key(roomId, playerId), pending, PendingTtl, when: When.NotExists)
+                .WaitAsync(token) ? pending : null;
+        }
+        catch (RedisException exception)
+        {
+            logger.LogWarning(exception, "Could not reserve chat membership for room {RoomId}", roomId);
+            return null;
+        }
+    }
+
+    internal async Task RememberAsync(Guid roomId, Guid playerId, string reservation, bool isMember, CancellationToken token)
+    {
+        try
+        {
+            await redis.ScriptEvaluateAsync(ConfirmMembership, [Key(roomId, playerId)],
+                [reservation, isMember ? Member : NonMember, isMember ? MemberTtlSeconds : NonMemberTtlSeconds])
+                .WaitAsync(token);
         }
         catch (RedisException exception)
         {
             logger.LogWarning(exception, "Could not cache chat membership for room {RoomId}", roomId);
+        }
+    }
+
+    // Run after joining commits. Preserve any grant a post-commit reader already filled.
+    internal async Task InvalidateDenialAsync(Guid roomId, Guid playerId)
+    {
+        try
+        {
+            await redis.ScriptEvaluateAsync(ClearDenial, [Key(roomId, playerId)], [Member]);
+        }
+        catch (RedisException exception)
+        {
+            logger.LogWarning(exception, "Could not clear the cached chat denial for room {RoomId}", roomId);
         }
     }
 

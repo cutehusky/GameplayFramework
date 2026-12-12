@@ -2548,7 +2548,6 @@ MonoBehaviour:
   messageInput: {fileID: 7374462448698183729}
   sendButton: {fileID: 6892819170267467291}
   cancelEditButton: {fileID: 5035513025787342590}
-  pollSeconds: 4
 --- !u!1 &5903469203270920035
 GameObject:
   m_ObjectHideFlags: 0

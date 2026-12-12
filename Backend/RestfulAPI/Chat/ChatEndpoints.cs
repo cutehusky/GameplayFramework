@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http.Features;
 using RestfulAPI.Chat.Dtos;
 using RestfulAPI.Chat.Views;
 using Service.ChatModule.Models;
@@ -12,6 +14,8 @@ namespace RestfulAPI.Chat;
 // Errors are ChatException/ServiceException, turned into problem responses by ServiceExceptionHandler.
 internal static class ChatEndpoints
 {
+    private static readonly JsonSerializerOptions EventJson = new(JsonSerializerDefaults.Web);
+
     internal static void MapChatEndpoints(this WebApplication app)
     {
         var chat = app.MapGroup("/chat").RequireAuthorization().AddEndpointFilter(async (context, next) =>
@@ -68,13 +72,39 @@ internal static class ChatEndpoints
             return Results.Ok(room.ToView(playerId));
         });
 
-        // Newest first; follow NextCursor for older messages. Paged with ?limit=&cursor= (PageView).
+        // The cursor is a SeqId. Use forward=true for ascending catch-up.
         chat.MapGet("/rooms/{roomId:guid}/messages", async (ClaimsPrincipal principal, Guid roomId,
-            string? cursor, int? limit, PlayerService players, ChatService service, CancellationToken token) =>
+            string? cursor, int? limit, bool? forward, PlayerService players, ChatService service, CancellationToken token) =>
         {
             var playerId = await PlayerIdAsync(principal, players, token);
-            var page = await service.GetChatMessagesAsync(playerId, roomId, cursor, limit, token);
+            var page = await service.GetChatMessagesAsync(playerId, roomId, cursor, limit, token, forward ?? false);
             return Results.Ok(page.ToView(message => message.ToView()));
+        });
+
+        chat.MapGet("/rooms/{roomId:guid}/events", async (HttpContext context, Guid roomId,
+            PlayerService players, ChatService service, CancellationToken token) =>
+        {
+            var playerId = await PlayerIdAsync(context.User, players, token);
+            await service.AuthorizeMessageReadAsync(playerId, roomId, token);
+            await foreach (var update in service.ListenAsync(playerId, roomId, token))
+            {
+                if (!context.Response.HasStarted)
+                {
+                    context.Response.ContentType = "text/event-stream";
+                    context.Response.Headers["X-Accel-Buffering"] = "no";
+                    context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+                }
+                var payload = JsonSerializer.Serialize(new
+                {
+                    update.Kind,
+                    Message = update.Message?.ToView(update.SenderName),
+                    update.LastSeqId,
+                    update.PlayerId,
+                    update.GroupId,
+                }, EventJson);
+                await context.Response.WriteAsync($"data: {payload}\n\n", token);
+                await context.Response.Body.FlushAsync(token);
+            }
         });
 
         // 409 when the room is closed (the two players of a direct room block each other).
@@ -83,8 +113,9 @@ internal static class ChatEndpoints
         {
             var contentType = ChatQuery.ParseContentType(body.ContentType);
             var playerId = await PlayerIdAsync(principal, players, token);
-            var message = await service.SendMessageAsync(playerId, roomId, contentType, body.Content, token);
-            return Results.Created($"/chat/rooms/{roomId:D}/messages/{message.Id:D}", message.ToView());
+            var sent = await service.SendMessageAsync(playerId, roomId, contentType, body.Content, token);
+            return Results.Created($"/chat/rooms/{roomId:D}/messages/{sent.Id:D}",
+                new { id = sent.Id, sentAt = Timestamps.UnixMs(sent.Timestamp), seqId = sent.SeqId });
         });
 
         // The sender only.

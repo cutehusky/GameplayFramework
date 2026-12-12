@@ -4,6 +4,7 @@ using Npgsql;
 using NpgsqlTypes;
 using Service.ChatModule.Models;
 using Service.ChatModule.Services;
+using Service.ChatModule.Types;
 using Service.PlayerModule.Models;
 using Service.PlayerModule.Repositories;
 using Service.Shared;
@@ -22,7 +23,7 @@ namespace Service.SocialModule.Services;
 // Reads done before the lock (to find the group of an invitation or request) are AsNoTracking and re-read after.
 // A group has exactly one Owner row: the filtered unique index on (GroupId, Role) enforces it.
 public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupPolicy policy,
-    ChatRoomMembershipCache membershipCache)
+    ChatRoomMembershipCache membershipCache, ChatRecentMessageCache recentMessageCache)
 {
 
     // ---- Groups ----
@@ -78,7 +79,9 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         db.Groups.Add(group);
         db.ChatRooms.Add(chatRoom);
         await db.SaveChangesAsync(token);
+        var notice = await InsertMembershipNoticeAsync(group.Id, playerId, " joined the group.", token);
         await transaction.CommitAsync(token);
+        await PublishMembershipNoticeAsync(notice, group.Id, playerId, ChatRoomSignal.MemberJoined);
         return group.Id;
     }
 
@@ -362,6 +365,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     // The owner must transfer ownership or delete the group instead.
     public async Task LeaveGroupAsync(Guid playerId, Guid groupId, CancellationToken token)
     {
+        Message? notice = null;
         await InGroupTransactionAsync(groupId, async () =>
         {
             var member = await FindMemberAsync(groupId, playerId, token)
@@ -369,7 +373,9 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             if (member.Role == policy.OwnerRole)
                 throw new GroupException(409, "The owner can't leave. Transfer ownership or delete the group.");
             db.GroupMembers.Remove(member);
+            notice = await InsertMembershipNoticeAsync(groupId, playerId, " left the group.", token);
         }, token, () => InvalidateGroupChatMemberAsync(groupId, playerId, token));
+        await PublishMembershipNoticeAsync(notice, groupId, playerId, ChatRoomSignal.MemberLeft);
     }
 
     // Owner can remove anyone else; an admin can remove members only.
@@ -377,6 +383,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     {
         if (playerId == memberId)
             throw new GroupException(400, "Use leave to remove yourself.");
+        Message? notice = null;
         await InGroupTransactionAsync(groupId, async () =>
         {
             var actor = await GetActorAsync(groupId, playerId, token);
@@ -386,7 +393,9 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             if (member.Role == policy.OwnerRole || !policy.AllowAction(actor.Role, actor.Player, action))
                 throw new GroupException(403, "You can't remove this member.");
             db.GroupMembers.Remove(member);
+            notice = await InsertMembershipNoticeAsync(groupId, memberId, " was removed from the group.", token);
         }, token, () => InvalidateGroupChatMemberAsync(groupId, memberId, token));
+        await PublishMembershipNoticeAsync(notice, groupId, memberId, ChatRoomSignal.MemberLeft);
     }
 
     // Owner only: makes a member an Admin or a Member.
@@ -524,6 +533,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         CancellationToken token)
     {
         var groupId = await GroupOfInvitationAsync(invitationId, i => i.InviteeId == playerId, token);
+        Message? notice = null;
         await InGroupTransactionAsync(groupId, async () =>
         {
             await LockPlayerAsync(playerId, token);
@@ -537,7 +547,9 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             await policy.CheckJoinAsync(groupId, playerId, token);
             invitation.AcceptedAt = DateTime.UtcNow;
             await AddMemberAsync(groupId, playerId, invitation.Role, token);
+            notice = await InsertMembershipNoticeAsync(groupId, playerId, " joined the group.", token);
         }, token);
+        await PublishMembershipNoticeAsync(notice, groupId, playerId, ChatRoomSignal.MemberJoined);
     }
 
     public async Task RejectInvitationAsync(Guid playerId, Guid invitationId, CancellationToken token)
@@ -644,6 +656,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     public async Task AcceptJoinRequestAsync(Guid playerId, Guid requestId, CancellationToken token)
     {
         var (groupId, requesterId) = await GroupOfJoinRequestAsync(requestId, token);
+        Message? notice = null;
         await InGroupTransactionAsync(groupId, async () =>
         {
             await RequireAllowedAsync(groupId, playerId, GroupAction.AcceptJoinRequest, "You can't accept join requests.", token);
@@ -660,7 +673,9 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             await policy.CheckJoinAsync(groupId, request.RequesterId, token);
             request.AcceptedAt = DateTime.UtcNow;
             await AddMemberAsync(groupId, request.RequesterId, policy.MemberRole, token);
+            notice = await InsertMembershipNoticeAsync(groupId, request.RequesterId, " joined the group.", token);
         }, token);
+        await PublishMembershipNoticeAsync(notice, groupId, requesterId, ChatRoomSignal.MemberJoined);
     }
 
     public async Task RejectJoinRequestAsync(Guid playerId, Guid requestId, CancellationToken token)
@@ -717,6 +732,44 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     {
         if (await FindGroupChatRoomIdAsync(groupId, token) is { } roomId)
             await membershipCache.InvalidateAsync(roomId, [playerId], token);
+    }
+
+    // Allocate the system message's sequence under the same room row lock used by user sends.
+    private async Task<Message?> InsertMembershipNoticeAsync(Guid groupId, Guid playerId, string suffix,
+        CancellationToken token)
+    {
+        var messages = await db.Messages.FromSqlRaw($$"""
+            WITH updated_room AS (
+                UPDATE "{{nameof(AppDbContext.ChatRooms)}}"
+                SET "{{nameof(ChatRoom.LastSeqId)}}" = "{{nameof(ChatRoom.LastSeqId)}}" + 1,
+                    "{{nameof(ChatRoom.LastActivityAt)}}" = GREATEST("{{nameof(ChatRoom.LastActivityAt)}}", clock_timestamp())
+                WHERE "{{nameof(ChatRoom.GroupId)}}" = {0}
+                RETURNING "{{nameof(ChatRoom.Id)}}", "{{nameof(ChatRoom.LastSeqId)}}", "{{nameof(ChatRoom.LastActivityAt)}}"
+            )
+            INSERT INTO "{{nameof(AppDbContext.Messages)}}" (
+                "{{nameof(Message.Id)}}", "{{nameof(Message.RoomId)}}", "{{nameof(Message.SeqId)}}", "{{nameof(Message.Type)}}",
+                "{{nameof(Message.ContentType)}}", "{{nameof(Message.Content)}}", "{{nameof(Message.Timestamp)}}"
+            )
+            SELECT {1}, r."{{nameof(ChatRoom.Id)}}", r."{{nameof(ChatRoom.LastSeqId)}}", {{(int)MessageType.System}},
+                   {{(int)MessageContentType.Text}}, COALESCE((
+                       SELECT p."{{nameof(Player.Name)}}" FROM "{{nameof(AppDbContext.Players)}}" p
+                       WHERE p."{{nameof(Player.Id)}}" = {2}
+                   ), 'A player') || {3}, r."{{nameof(ChatRoom.LastActivityAt)}}"
+            FROM updated_room r
+            RETURNING *
+            """, groupId, Guid.CreateVersion7(), playerId, suffix).AsNoTracking().ToListAsync(token);
+        return messages.SingleOrDefault();
+    }
+
+    private async Task PublishMembershipNoticeAsync(Message? notice, Guid groupId, Guid playerId, string kind)
+    {
+        if (notice?.RoomId is not { } roomId)
+            return;
+
+        if (kind == ChatRoomSignal.MemberJoined)
+            await membershipCache.InvalidateDenialAsync(roomId, playerId);
+        var membershipEvent = new ChatRoomSignal(kind, null, notice.SeqId, playerId, groupId);
+        await recentMessageCache.AddAsync(roomId, notice, membershipEvent);
     }
 
     private static bool IsUniqueViolation(DbUpdateException exception) =>

@@ -48,6 +48,20 @@ internal static class GrpcCalls
 // Maps ServiceException (HTTP-style status, including MatchmakingException) to an RpcException for every gRPC call.
 internal sealed class ServiceExceptionInterceptor : Grpc.Core.Interceptors.Interceptor
 {
+    public override async Task ServerStreamingServerHandler<TRequest, TResponse>(TRequest request,
+        IServerStreamWriter<TResponse> responseStream, ServerCallContext context,
+        ServerStreamingServerMethod<TRequest, TResponse> continuation)
+    {
+        try
+        {
+            await continuation(request, responseStream, context);
+        }
+        catch (ServiceException exception)
+        {
+            throw new RpcException(new Status(GrpcCalls.ToStatusCode(exception.StatusCode), exception.Message));
+        }
+    }
+
     public override async Task<TResponse> UnaryServerHandler<TRequest, TResponse>(TRequest request,
         ServerCallContext context, UnaryServerMethod<TRequest, TResponse> continuation)
     {

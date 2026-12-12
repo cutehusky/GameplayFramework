@@ -35,12 +35,6 @@ namespace Frameworks.Scripts.Core.Chat
         [Tooltip("Optional: shown while editing a message.")]
         [SerializeField] private Button cancelEditButton;
 
-        [Header("Updates")]
-        [Tooltip("Seconds between checks for new messages while this page is on top.")]
-        [SerializeField, Min(1f)] private float pollSeconds = 4f;
-
-        private float _nextPoll;
-
         public static ChatRoomPage Show(string roomId)
         {
             var page = UIManager.Instance.ShowPage<ChatRoomPage>();
@@ -111,16 +105,6 @@ namespace Frameworks.Scripts.Core.Chat
                     : "You can't send messages in this chat.";
             sendButton.interactable = canSend && !ViewModel.IsSending.CurrentValue && !ViewModel.IsBusy.CurrentValue
                                       && !string.IsNullOrWhiteSpace(ViewModel.Draft.Value);
-        }
-
-        // No push from the backend: check for new messages now and then while the chat is on screen.
-        private void Update()
-        {
-            if (Time.unscaledTime < _nextPoll)
-                return;
-            _nextPoll = Time.unscaledTime + pollSeconds;
-            if (UIManager.Instance.GetTopPage() == gameObject)
-                ViewModel.PollAsync().Forget();
         }
 
         private void Render()

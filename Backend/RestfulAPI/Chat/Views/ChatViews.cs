@@ -19,6 +19,7 @@ public sealed record ChatMessageView(
     string? SenderName,
     long SentAt,
     long? EditedAt,
+    long EditVersion,
     bool Deleted);
 
 // Type: direct or group. Name: the other player's name (direct) or the group's name (group).
@@ -48,6 +49,7 @@ internal static class ChatViews
         message.Sender?.Name ?? senderName,
         UnixMs(message.Timestamp),
         UnixMs(message.EditedAt),
+        (message.EditedAt?.Ticks - DateTime.UnixEpoch.Ticks) / 10 ?? 0,
         message.DeletedAt is not null);
 
     // viewer: the caller, so a direct room is named after the other player.

@@ -25,8 +25,10 @@ service Chat {
 
   // GET /chat/rooms/{room_id}/messages. Newest first; follow next_cursor for older messages.
   rpc ListMessages (ListMessagesRequest) returns (MessageList);
+  // Wait for ready, then fetch history. Heartbeats carry the current high-water sequence.
+  rpc ListenRoom (RoomIdRequest) returns (stream RoomEvent);
   // POST /chat/rooms/{room_id}/messages. FAILED_PRECONDITION when the room is closed.
-  rpc SendMessage (SendMessageRequest) returns (MessageInfo);
+  rpc SendMessage (SendMessageRequest) returns (SendMessageReply);
   // PATCH /chat/rooms/{room_id}/messages/{message_id}. The sender only.
   rpc EditMessage (EditMessageRequest) returns (EditMessageReply);
   // DELETE /chat/rooms/{room_id}/messages/{message_id}. The sender only; the message stays as deleted.
@@ -87,16 +89,21 @@ message OpenDirectRoomReply {
 }
 
 message ListMessagesRequest {
+  reserved 4;
+  reserved "after_seq_id";
+
   string room_id = 1;
   // Page size: 0 means 20, at most 100.
   int32 limit = 2;
-  // Empty for the newest page, otherwise next_cursor of the previous reply.
+  // Decimal seq_id. Empty starts at the newest message, or at the beginning when forward is true.
   string cursor = 3;
+  // Read messages after cursor in ascending sequence order.
+  bool forward = 5;
 }
 
 message MessageList {
   repeated MessageInfo messages = 1;
-  // Pass as cursor to get older messages; empty when there are none.
+  // Pass as cursor with the same direction. Empty when there are no more messages.
   string next_cursor = 2;
 }
 
@@ -114,6 +121,19 @@ message MessageInfo {
   int64 sent_at = 8;
   optional int64 edited_at = 9;
   bool deleted = 10;
+  int32 seq_id = 11;
+  // Unix microseconds used to order edits within the same millisecond.
+  int64 edit_version = 12;
+}
+
+message RoomEvent {
+  // ready, heartbeat, new, edited, deleted, member_joined, or member_left.
+  string kind = 1;
+  MessageInfo message = 2;
+  int32 last_seq_id = 3;
+  // Present for membership events.
+  string player_id = 4;
+  string group_id = 5;
 }
 
 message SendMessageRequest {
@@ -122,6 +142,13 @@ message SendMessageRequest {
   string content = 2;
   // text (default).
   string content_type = 3;
+}
+
+message SendMessageReply {
+  // Field numbers match the corresponding MessageInfo fields.
+  string id = 1;
+  int64 sent_at = 8;
+  int32 seq_id = 11;
 }
 
 message EditMessageRequest {

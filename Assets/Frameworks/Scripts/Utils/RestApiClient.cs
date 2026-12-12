@@ -16,7 +16,7 @@ namespace Frameworks.Scripts.Utils
         private Uri BaseUrl { get; }
 
         [CanBeNull] 
-        private Dictionary<string, string> DefaultHeaders { get; }
+        protected Dictionary<string, string> DefaultHeaders { get; }
         public RestApiClient(
             string baseUrl,
             Dictionary<string, string> defaultHeaders = null
@@ -67,7 +67,7 @@ namespace Frameworks.Scripts.Utils
             return await SendRequestAsync<TResponse>(request, headers, cancellationToken);
         }
 
-        private  string BuildRequestUrl(string url, Dictionary<string, string> pathParams, Dictionary<string, string> queryParams)
+        protected string BuildRequestUrl(string url, Dictionary<string, string> pathParams, Dictionary<string, string> queryParams)
         {
             if (!url.StartsWith("http://") && !url.StartsWith("https://"))
             {

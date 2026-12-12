@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.Auth.Services;
@@ -13,6 +15,7 @@ namespace Frameworks.Scripts.Core.Chat
     {
         public string Id { get; set; }
         public string RoomId { get; set; }
+        public int SeqId { get; set; }
         // user or system (system messages have no sender).
         public string Type { get; set; }
         // text.
@@ -23,7 +26,22 @@ namespace Frameworks.Scripts.Core.Chat
         public string SenderName { get; set; }
         public long SentAt { get; set; }
         public long? EditedAt { get; set; }
+        public long EditVersion { get; set; }
         public bool Deleted { get; set; }
+    }
+
+    public sealed class ChatRoomEventInfo
+    {
+        public string Kind { get; set; }
+        public ChatMessageInfo Message { get; set; }
+        public int LastSeqId { get; set; }
+    }
+
+    public sealed class ChatMessageSendResult
+    {
+        public string Id { get; set; }
+        public long SentAt { get; set; }
+        public int SeqId { get; set; }
     }
 
     public sealed class ChatMessageEditResult
@@ -125,9 +143,22 @@ namespace Frameworks.Scripts.Core.Chat
             PageResult<ChatMessageInfo>.Parse(await Api.GetAsync<string>($"/chat/rooms/{Id(roomId)}/messages",
                 queryParams: PageQuery.With(null, cursor, limit), cancellationToken: cancellationToken));
 
-        public static async UniTask<ChatMessageInfo> SendMessageAsync(string roomId, string content,
+        public static async UniTask<PageResult<ChatMessageInfo>> CatchUpMessagesAsync(string roomId, int seqId,
+            CancellationToken token) => PageResult<ChatMessageInfo>.Parse(await Api.GetAsync<string>(
+                $"/chat/rooms/{Id(roomId)}/messages", queryParams: new Dictionary<string, string>
+                {
+                    ["cursor"] = seqId.ToString(CultureInfo.InvariantCulture),
+                    ["forward"] = "true",
+                    ["limit"] = "100",
+                }, cancellationToken: token));
+
+        public static UniTask ListenAsync(string roomId, Action<ChatRoomEventInfo> onEvent, CancellationToken token) =>
+            Api.ListenServerEventsAsync($"/chat/rooms/{Id(roomId)}/events",
+                json => onEvent(JsonConvert.DeserializeObject<ChatRoomEventInfo>(json)), token);
+
+        public static async UniTask<ChatMessageSendResult> SendMessageAsync(string roomId, string content,
             CancellationToken cancellationToken = default) =>
-            JsonConvert.DeserializeObject<ChatMessageInfo>(await Api.PostJsonAsync<string>(
+            JsonConvert.DeserializeObject<ChatMessageSendResult>(await Api.PostJsonAsync<string>(
                 $"/chat/rooms/{Id(roomId)}/messages",
                 JsonConvert.SerializeObject(new { content, contentType = "text" }), cancellationToken));
 

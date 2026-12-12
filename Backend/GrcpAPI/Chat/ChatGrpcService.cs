@@ -64,19 +64,38 @@ public sealed class ChatGrpcService(ChatService chat, PlayerService players) : D
     {
         var roomId = GrpcCalls.ParseId(request.RoomId, "room_id");
         var page = await chat.GetChatMessagesAsync(await PlayerIdAsync(context), roomId, request.Cursor,
-            request.Limit, context.CancellationToken);
+            request.Limit, context.CancellationToken, request.Forward);
         var reply = new MessageList { NextCursor = page.NextCursor ?? string.Empty };
         reply.Messages.AddRange(page.Items.Select(message => message.ToInfo()));
         return reply;
     }
 
-    public override async Task<MessageInfo> SendMessage(SendMessageRequest request, ServerCallContext context)
+    public override async Task ListenRoom(RoomIdRequest request, IServerStreamWriter<RoomEvent> stream,
+        ServerCallContext context)
+    {
+        var roomId = GrpcCalls.ParseId(request.RoomId, "room_id");
+        var playerId = await PlayerIdAsync(context);
+        await chat.AuthorizeMessageReadAsync(playerId, roomId, context.CancellationToken);
+        await foreach (var update in chat.ListenAsync(playerId, roomId, context.CancellationToken))
+        {
+            await stream.WriteAsync(new RoomEvent
+            {
+                Kind = update.Kind,
+                Message = update.Message?.ToInfo(update.SenderName),
+                LastSeqId = update.LastSeqId ?? 0,
+                PlayerId = update.PlayerId?.ToString("D") ?? string.Empty,
+                GroupId = update.GroupId?.ToString("D") ?? string.Empty,
+            });
+        }
+    }
+
+    public override async Task<SendMessageReply> SendMessage(SendMessageRequest request, ServerCallContext context)
     {
         var roomId = GrpcCalls.ParseId(request.RoomId, "room_id");
         var contentType = ParseContentType(request.ContentType);
-        var message = await chat.SendMessageAsync(await PlayerIdAsync(context), roomId, contentType,
+        var sent = await chat.SendMessageAsync(await PlayerIdAsync(context), roomId, contentType,
             request.Content, context.CancellationToken);
-        return message.ToInfo();
+        return new SendMessageReply { Id = sent.Id.ToString("D"), SentAt = Timestamps.UnixMs(sent.Timestamp), SeqId = sent.SeqId };
     }
 
     public override async Task<EditMessageReply> EditMessage(EditMessageRequest request, ServerCallContext context)

@@ -19,12 +19,18 @@ namespace Frameworks.Scripts.Core.UI
         private readonly ReactiveProperty<IReadOnlyList<T>> _items = new(Array.Empty<T>());
         private readonly ReactiveProperty<bool> _isLoadingMore = new(false);
         private PageLoader _loader;
+        private readonly Func<IReadOnlyList<T>, IReadOnlyList<T>, IReadOnlyList<T>> _merge;
         private string _cursor;
         private bool _hasMore;
         private bool _failed;
         private int _generation;
 
-        public PagedList(PageLoader loader = null) => _loader = loader;
+        public PagedList(PageLoader loader = null,
+            Func<IReadOnlyList<T>, IReadOnlyList<T>, IReadOnlyList<T>> merge = null)
+        {
+            _loader = loader;
+            _merge = merge;
+        }
 
         public ReadOnlyReactiveProperty<IReadOnlyList<T>> Items => _items;
 
@@ -73,9 +79,7 @@ namespace Frameworks.Scripts.Core.UI
                     return;
                 _cursor = page.NextCursor;
                 _hasMore = page.HasMore;
-                var items = new List<T>(_items.Value);
-                items.AddRange(page.Items);
-                _items.Value = items;
+                MergeItems(page.Items);
             }
             catch when (generation == _generation)
             {
@@ -87,6 +91,20 @@ namespace Frameworks.Scripts.Core.UI
                 if (generation == _generation && !token.IsCancellationRequested)
                     _isLoadingMore.Value = false;
             }
+        }
+
+        public void MergeItems(IReadOnlyList<T> incoming)
+        {
+            if (incoming.Count == 0)
+                return;
+            if (_merge != null)
+            {
+                _items.Value = _merge(_items.Value, incoming);
+                return;
+            }
+            var items = new List<T>(_items.Value);
+            items.AddRange(incoming);
+            _items.Value = items;
         }
 
         // Empties the list and forgets its position (a page still loading is dropped).

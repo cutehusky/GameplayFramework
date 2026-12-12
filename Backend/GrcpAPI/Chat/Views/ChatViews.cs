@@ -14,10 +14,12 @@ internal static class ChatViews
         {
             Id = message.Id.ToString("D"),
             RoomId = (message.RoomId ?? Guid.Empty).ToString("D"),
+            SeqId = message.SeqId,
             Type = message.Type == MessageType.System ? "system" : "user",
             ContentType = message.ContentType.ToString().ToLowerInvariant(),
             SentAt = UnixMs(message.Timestamp),
             Deleted = message.DeletedAt is not null,
+            EditVersion = (message.EditedAt?.Ticks - DateTime.UnixEpoch.Ticks) / 10 ?? 0,
         };
         if (message.DeletedAt is null) info.Content = message.Content;
         if (message.SenderId is { } senderId) info.SenderId = senderId.ToString("D");
