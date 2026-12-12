@@ -269,10 +269,14 @@ public class FriendService(
         if (playerId == targetPlayerId)
             throw new FriendException(400, "Cannot retrieve friends for yourself. Use GetFriendsAsync instead.");
         
-        var targetPlayer = await playerRepo.FindByIdAsync(targetPlayerId, token);
-        if (targetPlayer == null)
+        // Check the current visibility before returning the list, even if a cached profile is stale.
+        var canSeeFriends = await dbContext.Players.AsNoTracking()
+            .Where(p => p.Id == targetPlayerId)
+            .Select(p => (bool?)p.CanOtherPlayersSeeFriends)
+            .SingleOrDefaultAsync(token);
+        if (canSeeFriends is null)
             throw new FriendException(404, "Target player not found.");
-        if (!targetPlayer.CanOtherPlayersSeeFriends)
+        if (canSeeFriends == false)
             throw new FriendException(403, "You are not allowed to view this player's friends.");
         
         var isBlacklisted = await IsBlockedAsync(playerId, targetPlayerId, token);

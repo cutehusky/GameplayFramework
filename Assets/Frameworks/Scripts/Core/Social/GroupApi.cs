@@ -133,7 +133,7 @@ namespace Frameworks.Scripts.Core.Social
         // Every list call returns one page: cursor is null for the first page, then the previous page's
         // NextCursor; limit 0 means the server default (20).
 
-        // Public groups whose name contains query, by name; an empty query lists all public groups.
+        // Matches public groups by name terms, fragments, or a group ID. An empty query lists public groups.
         // sort: GroupSorts.Name (default) or Newest.
         public static async UniTask<PageResult<GroupInfo>> SearchGroupsAsync(string query, string cursor = null,
             int limit = 0, string sort = null, CancellationToken cancellationToken = default)

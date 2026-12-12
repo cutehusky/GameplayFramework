@@ -36,6 +36,14 @@ namespace Frameworks.Scripts.Core.Profile
         [SerializeField] private Button saveButton;
         [SerializeField] private Button resetButton;
 
+        [Header("Privacy (own profile)")]
+        [SerializeField] private GameObject settingsPanel;
+        [SerializeField] private Toggle receiveFriendRequests;
+        [SerializeField] private Toggle receiveMessagesFromNonFriends;
+        [SerializeField] private Toggle joinIndividualGroupChatRooms;
+        [SerializeField] private Toggle receiveGroupInvites;
+        [SerializeField] private Toggle showFriends;
+        [SerializeField] private Button saveSettingsButton;
 
         private readonly List<AppearanceOption> _avatarOptions = new();
         private readonly List<AppearanceOption> _backgroundOptions = new();
@@ -108,7 +116,55 @@ namespace Frameworks.Scripts.Core.Profile
             saveButton.OnClickAsObservable().Subscribe(_ => ViewModel.SaveAsync().Forget()).AddTo(this);
             resetButton.OnClickAsObservable().Subscribe(_ => ViewModel.ResetChanges()).AddTo(this);
             nameInput.onSubmit.AddListener(_ => ViewModel.SaveAsync().Forget());
+
+            if (settingsPanel != null)
+                BindSettings();
         }
+
+        private void BindSettings()
+        {
+            var toggles = new[]
+            {
+                receiveFriendRequests, receiveMessagesFromNonFriends, joinIndividualGroupChatRooms,
+                receiveGroupInvites, showFriends
+            };
+            foreach (var toggle in toggles)
+                toggle.OnValueChangedAsObservable().Subscribe(_ => UpdateSaveSettingsButton()).AddTo(this);
+
+            ViewModel.Settings.Subscribe(settings =>
+            {
+                settingsPanel.SetActive(settings != null);
+                if (settings != null)
+                {
+                    receiveFriendRequests.SetIsOnWithoutNotify(settings.CanReceiveFriendRequests);
+                    receiveMessagesFromNonFriends.SetIsOnWithoutNotify(settings.CanReceiveMessagesFromNonFriends);
+                    joinIndividualGroupChatRooms.SetIsOnWithoutNotify(settings.CanJoinToIndividualGroupChatRooms);
+                    receiveGroupInvites.SetIsOnWithoutNotify(settings.CanReceiveGroupInvites);
+                    showFriends.SetIsOnWithoutNotify(settings.CanOtherPlayersSeeFriends);
+                }
+                UpdateSaveSettingsButton();
+            }).AddTo(this);
+            ViewModel.IsBusy.Subscribe(busy =>
+            {
+                foreach (var toggle in toggles)
+                    toggle.interactable = !busy;
+                UpdateSaveSettingsButton();
+            }).AddTo(this);
+            saveSettingsButton.OnClickAsObservable()
+                .Subscribe(_ => ViewModel.SaveSettingsAsync(ReadSettingsDraft()).Forget()).AddTo(this);
+        }
+
+        private void UpdateSaveSettingsButton() => saveSettingsButton.interactable =
+            !ViewModel.IsBusy.CurrentValue && ViewModel.HasSettingsChanges(ReadSettingsDraft());
+
+        private PlayerSettingsInfo ReadSettingsDraft() => new()
+        {
+            CanReceiveFriendRequests = receiveFriendRequests.isOn,
+            CanReceiveMessagesFromNonFriends = receiveMessagesFromNonFriends.isOn,
+            CanJoinToIndividualGroupChatRooms = joinIndividualGroupChatRooms.isOn,
+            CanReceiveGroupInvites = receiveGroupInvites.isOn,
+            CanOtherPlayersSeeFriends = showFriends.isOn
+        };
 
         private void UpdatePreview()
         {

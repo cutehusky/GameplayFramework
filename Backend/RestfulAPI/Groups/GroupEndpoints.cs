@@ -29,7 +29,7 @@ internal static class GroupEndpoints
             return Results.Created($"/groups/{groupId:D}", new { id = groupId });
         });
 
-        // ?q= filters by name (case-insensitive contains); public groups with myRole set on the ones the caller
+        // ?q= matches name terms, fragments, or a group ID; public groups with myRole set on the ones the caller
         // is in. ?sort=name (default) or newest. Paged with ?limit=&cursor= (PageView), as are all the lists below.
         groups.MapGet("/", async (ClaimsPrincipal principal, string? q, string? sort, string? cursor, int? limit,
             PlayerService players, GroupService service, CancellationToken token) =>

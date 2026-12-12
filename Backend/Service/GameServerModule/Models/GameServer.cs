@@ -35,6 +35,7 @@ public class GameServer
     public GameServerStatus Status { get; set; } = GameServerStatus.Pending;
     public DateTime? AllocatedAt { get; set; }
     public DateTime? DisposedAt { get; set; }
+    public DateTime? RemovedAt { get; set; }
     // Why the server was stopped; the first reason recorded wins.
     public string? StopReason { get; set; }
     public required ContainerRuntime Runtime { get; set; }

@@ -222,10 +222,10 @@ public sealed class MatchLifecycleService(
         if (match.Status == MatchStatus.Completed)
         {
             var submitted = results?.GetRawText() ?? "null";
-            var sameResults = await db.Database.SqlQuery<bool>($"""
-                SELECT COALESCE("Results", 'null'::jsonb) = CAST({submitted} AS jsonb) AS "Value"
-                FROM "Matches" WHERE "MatchId" = {match.MatchId}
-                """).SingleAsync(cancellationToken);
+            var sameResults = await db.Database.SqlQueryRaw<bool>($$"""
+                SELECT COALESCE("{{nameof(Match.Results)}}", 'null'::jsonb) = CAST({0} AS jsonb) AS "Value"
+                FROM "{{nameof(AppDbContext.Matches)}}" WHERE "{{nameof(Match.MatchId)}}" = {1}
+                """, submitted, match.MatchId).SingleAsync(cancellationToken);
             if (!sameResults)
                 throw new MatchmakingException(409, "The match already has different results.");
         }

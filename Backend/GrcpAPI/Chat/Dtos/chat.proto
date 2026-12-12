@@ -28,7 +28,7 @@ service Chat {
   // POST /chat/rooms/{room_id}/messages. FAILED_PRECONDITION when the room is closed.
   rpc SendMessage (SendMessageRequest) returns (MessageInfo);
   // PATCH /chat/rooms/{room_id}/messages/{message_id}. The sender only.
-  rpc EditMessage (EditMessageRequest) returns (MessageInfo);
+  rpc EditMessage (EditMessageRequest) returns (EditMessageReply);
   // DELETE /chat/rooms/{room_id}/messages/{message_id}. The sender only; the message stays as deleted.
   rpc DeleteMessage (MessageIdRequest) returns (google.protobuf.Empty);
 }
@@ -129,6 +129,12 @@ message EditMessageRequest {
   string message_id = 2;
   // 1-1024 characters.
   string content = 3;
+}
+
+message EditMessageReply {
+  string id = 1;
+  // Unix milliseconds. Retains the field number used by MessageInfo.
+  int64 edited_at = 9;
 }
 
 message MessageIdRequest {

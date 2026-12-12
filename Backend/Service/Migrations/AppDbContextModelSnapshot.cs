@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
+using NpgsqlTypes;
 using Service;
 
 #nullable disable
@@ -23,6 +24,7 @@ namespace Service.Migrations
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "hstore");
+            NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "pg_trgm");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
             modelBuilder.Entity("Service.ChatModule.Models.ChatRoom", b =>
@@ -43,6 +45,9 @@ namespace Service.Migrations
                     b.Property<DateTime>("LastActivityAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("LastSeqId")
+                        .HasColumnType("integer");
+
                     b.Property<Guid?>("PlayerId1")
                         .HasColumnType("uuid");
 
@@ -58,6 +63,8 @@ namespace Service.Migrations
                         .IsUnique();
 
                     b.HasIndex("PlayerId2");
+
+                    b.HasIndex("LastActivityAt", "Id");
 
                     b.HasIndex("PlayerId1", "PlayerId2")
                         .IsUnique();
@@ -94,6 +101,9 @@ namespace Service.Migrations
                     b.Property<Guid?>("SenderId")
                         .HasColumnType("uuid");
 
+                    b.Property<int>("SeqId")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime>("Timestamp")
                         .HasColumnType("timestamp with time zone");
 
@@ -105,6 +115,9 @@ namespace Service.Migrations
                     b.HasIndex("SenderId");
 
                     b.HasIndex("RoomId", "Id");
+
+                    b.HasIndex("RoomId", "SeqId")
+                        .IsUnique();
 
                     b.ToTable("Messages", t =>
                         {
@@ -146,6 +159,9 @@ namespace Service.Migrations
                     b.Property<int?>("Port")
                         .HasColumnType("integer");
 
+                    b.Property<DateTime?>("RemovedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<int>("Runtime")
                         .HasColumnType("integer");
 
@@ -158,13 +174,13 @@ namespace Service.Migrations
                     b.HasKey("ServerId");
 
                     b.HasIndex("AllocatedAt")
-                        .HasFilter("\"AllocatedAt\" IS NOT NULL AND \"Status\" = 1");
+                        .HasFilter("\"Status\" = 1");
 
                     b.HasIndex("CallbackKeyHash")
                         .IsUnique();
 
                     b.HasIndex("DisposedAt")
-                        .HasFilter("\"DisposedAt\" IS NOT NULL AND \"Status\" = 2");
+                        .HasFilter("\"Status\" = 2");
 
                     b.HasIndex("InitializedAt")
                         .HasFilter("\"Status\" = 0");
@@ -172,9 +188,15 @@ namespace Service.Migrations
                     b.HasIndex("MatchId")
                         .IsUnique();
 
+                    b.HasIndex("RemovedAt")
+                        .HasFilter("\"Status\" = 3");
+
                     b.HasIndex("Status");
 
-                    b.ToTable("GameServers");
+                    b.ToTable("GameServers", t =>
+                        {
+                            t.HasCheckConstraint("CK_GameServer_Status", "\"Status\" = 0 OR (\"Status\" = 1 AND \"ContainerId\" IS NOT NULL AND \"IpAddress\" IS NOT NULL AND \"Port\" IS NOT NULL AND \"CallbackKeyHash\" IS NOT NULL AND \"AllocatedAt\" IS NOT NULL) OR (\"Status\" = 2 AND \"DisposedAt\" IS NOT NULL) OR (\"Status\" = 3 AND \"RemovedAt\" IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Service.MatchmakingModule.Models.Match", b =>
@@ -226,7 +248,13 @@ namespace Service.Migrations
 
                     b.HasKey("MatchId");
 
+                    b.HasIndex("CompleteDeadlineAt")
+                        .HasFilter("\"Status\" = 2");
+
                     b.HasIndex("QueueId", "Status");
+
+                    b.HasIndex("StartDeadlineAt", "MatchId")
+                        .HasFilter("\"Status\" IN (0, 1)");
 
                     b.ToTable("Matches");
                 });
@@ -305,6 +333,12 @@ namespace Service.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<NpgsqlTsVector>("SearchVector")
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("tsvector")
+                        .HasComputedColumnSql("to_tsvector('pg_catalog.simple', \"Name\" || ' ' || \"Id\"::text)", true);
+
                     b.Property<int>("Status")
                         .HasColumnType("integer");
 
@@ -312,7 +346,18 @@ namespace Service.Migrations
 
                     b.HasAlternateKey("AuthId");
 
+                    b.HasIndex("SearchVector");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("SearchVector"), "gin");
+
                     b.HasIndex("Status");
+
+                    b.HasIndex("Status", "Name", "Id");
+
+                    b.HasIndex(new[] { "Name" }, "IX_Players_Name_Trigram");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex(new[] { "Name" }, "IX_Players_Name_Trigram"), "gin");
+                    NpgsqlIndexBuilderExtensions.HasOperators(b.HasIndex(new[] { "Name" }, "IX_Players_Name_Trigram"), new[] { "gin_trgm_ops" });
 
                     b.ToTable("Players");
                 });
@@ -331,6 +376,8 @@ namespace Service.Migrations
                     b.HasKey("PlayerId", "BlockedPlayerId");
 
                     b.HasIndex("BlockedPlayerId");
+
+                    b.HasIndex("PlayerId", "CreatedAt", "BlockedPlayerId");
 
                     b.ToTable("BlacklistEntries");
                 });
@@ -359,9 +406,11 @@ namespace Service.Migrations
 
                     b.HasKey("PlayerId", "FriendId");
 
-                    b.HasIndex("FriendId");
-
                     b.HasIndex("FromRequestId");
+
+                    b.HasIndex("FriendId", "CreatedAt", "PlayerId");
+
+                    b.HasIndex("PlayerId", "CreatedAt", "FriendId");
 
                     b.ToTable("Friends");
                 });
@@ -396,11 +445,13 @@ namespace Service.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("ReceiverId");
-
                     b.HasIndex("RequesterId", "ReceiverId")
                         .IsUnique()
                         .HasFilter("\"AcceptedAt\" IS NULL AND \"RejectedAt\" IS NULL AND \"CancelledAt\" IS NULL");
+
+                    b.HasIndex("ReceiverId", "CreatedAt", "Id");
+
+                    b.HasIndex("RequesterId", "CreatedAt", "Id");
 
                     b.ToTable("FriendRequests");
                 });
@@ -427,6 +478,12 @@ namespace Service.Migrations
                     b.Property<Guid>("OwnerId")
                         .HasColumnType("uuid");
 
+                    b.Property<NpgsqlTsVector>("SearchVector")
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("tsvector")
+                        .HasComputedColumnSql("to_tsvector('pg_catalog.simple', \"Name\" || ' ' || \"Id\"::text)", true);
+
                     b.Property<string>("Visibility")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -434,7 +491,22 @@ namespace Service.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CreatedAt");
+
                     b.HasIndex("OwnerId");
+
+                    b.HasIndex("SearchVector");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("SearchVector"), "gin");
+
+                    b.HasIndex("Visibility", "Id");
+
+                    b.HasIndex("Visibility", "CreatedAt", "Id");
+
+                    b.HasIndex(new[] { "Name" }, "IX_Groups_Name_Trigram");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex(new[] { "Name" }, "IX_Groups_Name_Trigram"), "gin");
+                    NpgsqlIndexBuilderExtensions.HasOperators(b.HasIndex(new[] { "Name" }, "IX_Groups_Name_Trigram"), new[] { "gin_trgm_ops" });
 
                     b.ToTable("Groups");
                 });
@@ -478,13 +550,15 @@ namespace Service.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("InviteeId");
-
                     b.HasIndex("InviterId");
+
+                    b.HasIndex("GroupId", "Id");
 
                     b.HasIndex("GroupId", "InviteeId")
                         .IsUnique()
                         .HasFilter("\"AcceptedAt\" IS NULL AND \"RejectedAt\" IS NULL AND \"CancelledAt\" IS NULL");
+
+                    b.HasIndex("InviteeId", "Id");
 
                     b.ToTable("GroupInvitations");
                 });
@@ -520,11 +594,13 @@ namespace Service.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("RequesterId");
+                    b.HasIndex("GroupId", "Id");
 
                     b.HasIndex("GroupId", "RequesterId")
                         .IsUnique()
                         .HasFilter("\"AcceptedAt\" IS NULL AND \"RejectedAt\" IS NULL AND \"CancelledAt\" IS NULL");
+
+                    b.HasIndex("RequesterId", "Id");
 
                     b.ToTable("GroupJoinRequests");
                 });
@@ -547,11 +623,13 @@ namespace Service.Migrations
 
                     b.HasKey("GroupId", "PlayerId");
 
-                    b.HasIndex("PlayerId");
-
                     b.HasIndex("GroupId", "Role")
                         .IsUnique()
                         .HasFilter("\"Role\" = 'Owner'");
+
+                    b.HasIndex("GroupId", "JoinedAt", "PlayerId");
+
+                    b.HasIndex("PlayerId", "JoinedAt", "GroupId");
 
                     b.ToTable("GroupMembers");
                 });

@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
@@ -18,6 +19,7 @@ using Service.MatchmakingModule.Services;
 using Service.PlayerModule.Policies;
 using Service.PlayerModule.Repositories;
 using Service.PlayerModule.Services;
+using Service.Shared;
 using Service.SocialModule.Policies;
 using Service.SocialModule.Services;
 using StackExchange.Redis;
@@ -91,6 +93,10 @@ public static class GameplayHostSetup
         services.TryAddScoped<IGroupPolicy, DefaultGroupPolicy>();
         services.AddScoped<GroupService>();
         services.TryAddSingleton<IChatPolicy, DefaultChatPolicy>();
+        services.AddSingleton<ChatRoomMembershipCache>();
+        services.AddSingleton(sp => new ChatRecentMessageCache(sp.GetRequiredService<IDatabase>(),
+            sp.GetRequiredService<ILogger<ChatRecentMessageCache>>(),
+            configuration.GetValue("Chat:RecentMessageLimit", Paging.MaxLimit)));
         services.AddScoped<ChatService>();
         return builder;
     }

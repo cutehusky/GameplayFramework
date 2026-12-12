@@ -132,7 +132,8 @@ public sealed class GameServerManager(
         await db.GameServers
             .Where(row => row.ServerId == serverId)
             .ExecuteUpdateAsync(setters => setters
-                .SetProperty(row => row.Status, GameServerStatus.Removed), cancellationToken);
+                .SetProperty(row => row.Status, GameServerStatus.Removed)
+                .SetProperty(row => row.RemovedAt, DateTime.UtcNow), cancellationToken);
     }
     
     // Force-remove the server and its container, regardless of its status or match assignment. 
@@ -144,7 +145,8 @@ public sealed class GameServerManager(
         await db.GameServers
             .Where(row => row.ServerId == serverId)
             .ExecuteUpdateAsync(setters => setters
-                .SetProperty(row => row.Status, GameServerStatus.Removed), cancellationToken);
+                .SetProperty(row => row.Status, GameServerStatus.Removed)
+                .SetProperty(row => row.RemovedAt, DateTime.UtcNow), cancellationToken);
     }
     
     public async Task ScheduleRemoveServerAsync(
@@ -209,6 +211,7 @@ public sealed class GameServerManager(
                 await heartbeats.RemoveAsync(server.ServerId, cancellationToken);
                 
                 server.Status = GameServerStatus.Removed;
+                server.RemovedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync(cancellationToken);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -227,6 +230,7 @@ public sealed class GameServerManager(
             try
             {
                 server.Status = GameServerStatus.Disposing;
+                server.DisposedAt = DateTime.UtcNow;
                 server.StopReason ??= "max lifetime exceeded";
                 await db.SaveChangesAsync(cancellationToken);
                 
@@ -234,6 +238,7 @@ public sealed class GameServerManager(
                 await heartbeats.RemoveAsync(server.ServerId, cancellationToken);
                 
                 server.Status = GameServerStatus.Removed;
+                server.RemovedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync(cancellationToken);
             }
             catch (Exception ex)
@@ -251,6 +256,7 @@ public sealed class GameServerManager(
             try
             {
                 server.Status = GameServerStatus.Disposing;
+                server.DisposedAt = DateTime.UtcNow;
                 server.StopReason ??= "allocation timeout";
                 await db.SaveChangesAsync(cancellationToken);
                 
@@ -258,6 +264,7 @@ public sealed class GameServerManager(
                 await heartbeats.RemoveAsync(server.ServerId, cancellationToken);
                 
                 server.Status = GameServerStatus.Removed;
+                server.RemovedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync(cancellationToken);
             }
             catch (Exception ex)

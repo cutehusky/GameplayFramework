@@ -32,5 +32,6 @@ public class ChatRoom
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     // When the newest message was sent (CreatedAt until then); rooms are listed by it.
     public DateTime LastActivityAt { get; set; } = DateTime.UtcNow;
+    public int LastSeqId { get; set; } = 0;
     public DateTime? DeactivatedAt { get; set; }
 }

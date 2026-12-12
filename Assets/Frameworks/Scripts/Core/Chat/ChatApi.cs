@@ -26,6 +26,12 @@ namespace Frameworks.Scripts.Core.Chat
         public bool Deleted { get; set; }
     }
 
+    public sealed class ChatMessageEditResult
+    {
+        public string Id { get; set; }
+        public long EditedAt { get; set; }
+    }
+
     // A chat room as seen by the signed-in player.
     public sealed class ChatRoomInfo
     {
@@ -126,9 +132,9 @@ namespace Frameworks.Scripts.Core.Chat
                 JsonConvert.SerializeObject(new { content, contentType = "text" }), cancellationToken));
 
         // The sender only.
-        public static async UniTask<ChatMessageInfo> EditMessageAsync(string roomId, string messageId,
+        public static async UniTask<ChatMessageEditResult> EditMessageAsync(string roomId, string messageId,
             string content, CancellationToken cancellationToken = default) =>
-            JsonConvert.DeserializeObject<ChatMessageInfo>(await Api.PatchJsonAsync<string>(
+            JsonConvert.DeserializeObject<ChatMessageEditResult>(await Api.PatchJsonAsync<string>(
                 $"/chat/rooms/{Id(roomId)}/messages/{Id(messageId)}",
                 JsonConvert.SerializeObject(new { content }), cancellationToken));
 

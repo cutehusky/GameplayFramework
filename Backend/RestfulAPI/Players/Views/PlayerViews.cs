@@ -1,18 +1,11 @@
-using Service.PlayerModule.Models;
+using Service.PlayerModule.Views;
 
 namespace RestfulAPI.Players.Views;
 
-// Response and request shapes of the player endpoints.
-
-// Id is the gameplay player id (used by matchmaking, friends and groups), not the auth id.
-// AvatarId and BackgroundId are ids from GET /players/appearances.
-public sealed record PlayerView(Guid Id, string Name, string AvatarId, string BackgroundId);
+// Response shapes of the player endpoints.
 
 // GET /players?q=: a public profile plus whether the caller and this player are friends.
 public sealed record PlayerSearchView(Guid Id, string Name, string AvatarId, string BackgroundId, bool IsFriend);
-
-// PATCH /players/me: fields left out (null) are not changed.
-public sealed record UpdatePlayerRequest(string? Name, string? AvatarId, string? BackgroundId);
 
 // The avatars and profile backgrounds players can choose from.
 public sealed record PlayerAppearanceView(
@@ -25,9 +18,6 @@ public sealed record PlayerAppearanceView(
 
 internal static class PlayerViews
 {
-    public static PlayerView ToView(this Player player) =>
-        new(player.Id, player.Name, player.AvatarId, player.BackgroundId);
-
-    public static PlayerSearchView ToSearchView(this Player player, bool isFriend) =>
-        new(player.Id, player.Name, player.AvatarId, player.BackgroundId, isFriend);
+    public static PlayerSearchView ToSearchView(this PlayerProfileView playerProfile, bool isFriend) =>
+        new(playerProfile.Id, playerProfile.Name, playerProfile.AvatarId, playerProfile.BackgroundId, isFriend);
 }

@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using RestfulAPI.Chat.Dtos;
 using RestfulAPI.Chat.Views;
+using Service.ChatModule.Models;
 using Service.ChatModule.Services;
 using Service.PlayerModule.Services;
 
@@ -92,8 +93,9 @@ internal static class ChatEndpoints
             CancellationToken token) =>
         {
             var playerId = await PlayerIdAsync(principal, players, token);
-            var message = await service.EditMessageAsync(playerId, roomId, messageId, body.Content, token);
-            return Results.Ok(message.ToView());
+            var edited = await service.EditMessageAsync(playerId, roomId, messageId, MessageContentType.Text,
+                body.Content, token);
+            return Results.Ok(new { id = edited.Id, editedAt = Timestamps.UnixMs(edited.EditedAt) });
         });
 
         // The sender only. The message stays in the history as deleted.

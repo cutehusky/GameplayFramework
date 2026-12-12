@@ -11,6 +11,7 @@ namespace RestfulAPI.Chat.Views;
 public sealed record ChatMessageView(
     Guid Id,
     Guid RoomId,
+    int SeqId,
     string Type,
     string ContentType,
     string? Content,
@@ -39,6 +40,7 @@ internal static class ChatViews
     public static ChatMessageView ToView(this Message message, string? senderName = null) => new(
         message.Id,
         message.RoomId ?? Guid.Empty,
+        message.SeqId,
         message.Type == MessageType.System ? "system" : "user",
         message.ContentType.ToString().ToLowerInvariant(),
         message.DeletedAt is null ? message.Content : null,

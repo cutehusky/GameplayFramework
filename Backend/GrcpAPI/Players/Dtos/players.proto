@@ -4,6 +4,8 @@ option csharp_namespace = "GrcpAPI.Players.Dtos";
 
 package gameplay.players;
 
+import "google/protobuf/empty.proto";
+
 // Mirrors REST /players. Requires "authorization: Bearer <GoTrue access token>".
 service Players {
   // POST /players/initial: creates the gameplay profile on first call; idempotent afterwards.
@@ -12,13 +14,17 @@ service Players {
   rpc GetMe (GetMeRequest) returns (PlayerReply);
   // PATCH /players/me: changes the caller's name, avatar and/or profile background; unset fields stay as they are.
   // INVALID_ARGUMENT when IUserProfilePolicy rejects a value, PERMISSION_DENIED when banned.
-  rpc UpdateMe (UpdateMeRequest) returns (PlayerReply);
+  rpc UpdateMe (UpdateMeRequest) returns (google.protobuf.Empty);
+  // GET /players/me/settings: reads the signed-in player's settings.
+  rpc GetMySettings (GetMySettingsRequest) returns (PlayerSettingsReply);
+  // PATCH /players/me/settings: updates only the settings supplied by the caller.
+  rpc UpdateMySettings (UpdateMySettingsRequest) returns (google.protobuf.Empty);
   // GET /players/appearances: the avatars and backgrounds the caller may pick, the defaults and name limits.
   rpc GetAppearances (GetAppearancesRequest) returns (AppearancesReply);
   // GET /players/{playerId}: another player's public profile. NOT_FOUND for an unknown player.
   rpc GetPlayer (GetPlayerRequest) returns (PlayerReply);
-  // GET /players?q=: part of a name (at least 2 characters, case-insensitive) or a whole player ID. First 20
-  // active players by name, without the caller and players blocked either way. INVALID_ARGUMENT for a shorter query.
+  // GET /players?q=: name terms or fragments (at least 2 characters) or a player ID.
+  // Results exclude the caller and players blocked either way.
   rpc SearchPlayers (SearchPlayersRequest) returns (PlayerSearchList);
 }
 
@@ -30,6 +36,24 @@ message UpdateMeRequest {
   optional string name = 1;
   optional string avatar_id = 2;
   optional string background_id = 3;
+}
+
+message GetMySettingsRequest {}
+
+message UpdateMySettingsRequest {
+  optional bool can_receive_friend_requests = 1;
+  optional bool can_receive_messages_from_non_friends = 2;
+  optional bool can_join_to_individual_group_chat_rooms = 3;
+  optional bool can_receive_group_invites = 4;
+  optional bool can_other_players_see_friends = 5;
+}
+
+message PlayerSettingsReply {
+  bool can_receive_friend_requests = 1;
+  bool can_receive_messages_from_non_friends = 2;
+  bool can_join_to_individual_group_chat_rooms = 3;
+  bool can_receive_group_invites = 4;
+  bool can_other_players_see_friends = 5;
 }
 
 message GetAppearancesRequest {}
@@ -53,6 +77,12 @@ message SearchPlayersRequest {
   int32 limit = 2;
   // Empty for the first page, otherwise next_cursor of the previous reply.
   string cursor = 3;
+  PlayerStatusFilter status = 4;
+}
+
+enum PlayerStatusFilter {
+  PLAYER_STATUS_FILTER_ACTIVE = 0;
+  PLAYER_STATUS_FILTER_BANNED = 1;
 }
 
 message PlayerSearchResult {

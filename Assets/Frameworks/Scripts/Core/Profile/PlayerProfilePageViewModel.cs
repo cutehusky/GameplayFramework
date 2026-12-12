@@ -19,6 +19,7 @@ namespace Frameworks.Scripts.Core.Profile
         private readonly ReactiveProperty<string> _selectedAvatar = new(null);
         private readonly ReactiveProperty<string> _selectedBackground = new(null);
         private readonly ReactiveProperty<bool> _hasChanges = new(false);
+        private readonly ReactiveProperty<PlayerSettingsInfo> _settings = new(null);
         private string _playerId;
         private int _nameMinLength = 3;
         private int _nameMaxLength = 32;
@@ -30,6 +31,7 @@ namespace Frameworks.Scripts.Core.Profile
         public ReadOnlyReactiveProperty<string> SelectedAvatar => _selectedAvatar;
         public ReadOnlyReactiveProperty<string> SelectedBackground => _selectedBackground;
         public ReadOnlyReactiveProperty<bool> HasChanges => _hasChanges;
+        public ReadOnlyReactiveProperty<PlayerSettingsInfo> Settings => _settings;
         public ReactiveProperty<string> NameDraft { get; } = new(string.Empty);
         public int NameMaxLength => _nameMaxLength;
 
@@ -42,6 +44,7 @@ namespace Frameworks.Scripts.Core.Profile
             Disposables.Add(_selectedAvatar);
             Disposables.Add(_selectedBackground);
             Disposables.Add(_hasChanges);
+            Disposables.Add(_settings);
             Disposables.Add(NameDraft);
             Disposables.Add(NameDraft.Subscribe(_ => UpdateHasChanges()));
         }
@@ -51,6 +54,7 @@ namespace Frameworks.Scripts.Core.Profile
         {
             var ownId = AuthService.Instance.PlayerSession?.PlayerId;
             _playerId = string.IsNullOrEmpty(playerId) ? ownId : playerId;
+            _settings.Value = null;
             _isOwn.Value = _playerId == ownId;
             RefreshAsync().Forget();
         }
@@ -72,7 +76,46 @@ namespace Frameworks.Scripts.Core.Profile
                 profile = await PlayerProfileApi.GetProfileAsync(_playerId, token);
             }
             Apply(profile);
+            if (_isOwn.Value)
+            {
+                var settings = await PlayerProfileApi.GetMySettingsAsync(token);
+                token.ThrowIfCancellationRequested();
+                _settings.Value = settings;
+            }
         });
+
+        public bool HasSettingsChanges(PlayerSettingsInfo draft)
+        {
+            var saved = _settings.Value;
+            return saved != null &&
+                   (draft.CanReceiveFriendRequests != saved.CanReceiveFriendRequests ||
+                    draft.CanReceiveMessagesFromNonFriends != saved.CanReceiveMessagesFromNonFriends ||
+                    draft.CanJoinToIndividualGroupChatRooms != saved.CanJoinToIndividualGroupChatRooms ||
+                    draft.CanReceiveGroupInvites != saved.CanReceiveGroupInvites ||
+                    draft.CanOtherPlayersSeeFriends != saved.CanOtherPlayersSeeFriends);
+        }
+
+        public async UniTask SaveSettingsAsync(PlayerSettingsInfo draft)
+        {
+            var saved = _settings.Value;
+            if (!_isOwn.Value || !HasSettingsChanges(draft))
+                return;
+
+            await RunAsync(async token =>
+            {
+                await PlayerProfileApi.UpdateMySettingsAsync(
+                    ChangedValue(draft.CanReceiveFriendRequests, saved.CanReceiveFriendRequests),
+                    ChangedValue(draft.CanReceiveMessagesFromNonFriends, saved.CanReceiveMessagesFromNonFriends),
+                    ChangedValue(draft.CanJoinToIndividualGroupChatRooms, saved.CanJoinToIndividualGroupChatRooms),
+                    ChangedValue(draft.CanReceiveGroupInvites, saved.CanReceiveGroupInvites),
+                    ChangedValue(draft.CanOtherPlayersSeeFriends, saved.CanOtherPlayersSeeFriends), token);
+                var updated = await PlayerProfileApi.GetMySettingsAsync(token);
+                token.ThrowIfCancellationRequested();
+                _settings.Value = updated;
+            });
+        }
+
+        private static bool? ChangedValue(bool draft, bool saved) => draft == saved ? null : draft;
 
         public void SelectAvatar(string id)
         {
@@ -103,17 +146,17 @@ namespace Frameworks.Scripts.Core.Profile
                 return;
             }
 
-            PlayerProfileInfo updated = null;
-            var saved = await RunAsync(async token =>
+            await RunAsync(async token =>
             {
-                updated = await PlayerProfileApi.UpdateMyProfileAsync(
+                await PlayerProfileApi.UpdateMyProfileAsync(
                     name != profile.Name ? name : null,
                     _selectedAvatar.Value != profile.AvatarId ? _selectedAvatar.Value : null,
                     _selectedBackground.Value != profile.BackgroundId ? _selectedBackground.Value : null,
                     token);
-            });
-            if (saved && updated != null)
+                var updated = await PlayerProfileApi.RefreshMyProfileAsync(token);
+                token.ThrowIfCancellationRequested();
                 Apply(updated);
+            });
         }
 
         // Opens the direct chat with this player (BackendPageViewModel.OpenDirectChatAsync).

@@ -60,19 +60,12 @@ public sealed class PlayerRepository(
             cancellationToken.ThrowIfCancellationRequested();
             if (!cached.IsNull)
             {
-                var profile = JsonSerializer.Deserialize<CachedProfile>((string)cached!);
+                var profile = JsonSerializer.Deserialize<CachedPlayer>((string)cached!);
                 if (profile is null || profile.Name is null || profile.AuthId != authId)
+                    // should never happen, but if it does, fall back to the database and refresh the cache.
                     throw new JsonException("Cached player profile is invalid.");
 
-                return new Player
-                {
-                    Id = profile.Id,
-                    Name = profile.Name,
-                    AuthId = profile.AuthId,
-                    AvatarId = profile.AvatarId,
-                    BackgroundId = profile.BackgroundId,
-                    Status = profile.Status
-                };
+                return profile.ToPlayer();
             }
         }
         catch (Exception exception) when (exception is RedisException or JsonException)
@@ -82,23 +75,13 @@ public sealed class PlayerRepository(
 
         cancellationToken.ThrowIfCancellationRequested();
         var player = await db.Players.AsNoTracking()
-            .Where(player => player.AuthId == authId)
-            .Select(player => new Player
-            {
-                Id = player.Id, 
-                AuthId = player.AuthId,
-                Name = player.Name,
-                AvatarId = player.AvatarId,
-                BackgroundId = player.BackgroundId,
-                Status = player.Status
-            })
-            .SingleOrDefaultAsync(cancellationToken);
+            .SingleOrDefaultAsync(player => player.AuthId == authId, cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
         if (player is null)
             return null;
 
-        var payload = JsonSerializer.Serialize(CachedProfile.From(player));
+        var payload = JsonSerializer.Serialize(CachedPlayer.From(player));
         try
         {
             await redis.GetDatabase().StringSetAsync(authKey, payload, ProfileTtl).WaitAsync(cancellationToken);
@@ -126,19 +109,11 @@ public sealed class PlayerRepository(
             cancellationToken.ThrowIfCancellationRequested();
             if (!cached.IsNull)
             {
-                var profile = JsonSerializer.Deserialize<CachedProfile>((string)cached!);
+                var profile = JsonSerializer.Deserialize<CachedPlayer>((string)cached!);
                 if (profile is null || profile.Id != playerId || profile.Name is null)
                     throw new JsonException("Cached player profile is invalid.");
 
-                return new Player
-                {
-                    Id = profile.Id, 
-                    AuthId = profile.AuthId,
-                    Name = profile.Name,
-                    AvatarId = profile.AvatarId,
-                    BackgroundId = profile.BackgroundId,
-                    Status = profile.Status
-                };
+                return profile.ToPlayer();
             }
         }
         catch (Exception exception) when (exception is RedisException or JsonException)
@@ -148,19 +123,13 @@ public sealed class PlayerRepository(
 
         cancellationToken.ThrowIfCancellationRequested();
         var player = await db.Players.AsNoTracking()
-            .Where(player => player.Id == playerId)
-            .Select(player => new Player
-            {
-                Id = player.Id, Name = player.Name, AuthId = player.AuthId, AvatarId = player.AvatarId,
-                BackgroundId = player.BackgroundId, Status = player.Status
-            })
-            .SingleOrDefaultAsync(cancellationToken);
+            .SingleOrDefaultAsync(player => player.Id == playerId, cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
         if (player is null)
             return null;
 
-        var payload = JsonSerializer.Serialize(CachedProfile.From(player));
+        var payload = JsonSerializer.Serialize(CachedPlayer.From(player));
         try
         {
             await redis.GetDatabase().StringSetAsync(key, payload, ProfileTtl).WaitAsync(cancellationToken);
@@ -209,7 +178,12 @@ public sealed class PlayerRepository(
                 AuthId = player.AuthId,
                 AvatarId = player.AvatarId,
                 BackgroundId = player.BackgroundId,
-                Status = player.Status
+                Status = player.Status,
+                CanReceiveFriendRequests = player.CanReceiveFriendRequests,
+                CanReceiveMessagesFromNonFriends = player.CanReceiveMessagesFromNonFriends,
+                CanJoinToIndividualGroupChatRooms = player.CanJoinToIndividualGroupChatRooms,
+                CanReceiveGroupInvites = player.CanReceiveGroupInvites,
+                CanOtherPlayersSeeFriends = player.CanOtherPlayersSeeFriends
             })
             .SubQueryHint(PostgreSQLHints.ForShare), cancellationToken);
     }
@@ -230,7 +204,7 @@ public sealed class PlayerRepository(
 
     private sealed record AuthIdHolder(string AuthId);
 
-    private sealed class CachedProfile
+    private sealed class CachedPlayer
     {
         public required Guid Id { get; init; }
         public required string Name { get; init; }
@@ -240,11 +214,33 @@ public sealed class PlayerRepository(
         // Required for the same reason: entries cached before avatars existed are re-read from the database.
         public required string AvatarId { get; init; }
         public required string BackgroundId { get; init; }
+        // Profiles cached before settings were included are reloaded from the database.
+        public required bool CanReceiveFriendRequests { get; init; }
+        public required bool CanReceiveMessagesFromNonFriends { get; init; }
+        public required bool CanJoinToIndividualGroupChatRooms { get; init; }
+        public required bool CanReceiveGroupInvites { get; init; }
+        public required bool CanOtherPlayersSeeFriends { get; init; }
 
-        public static CachedProfile From(Player player) => new()
+        public static CachedPlayer From(Player player) => new()
         {
             Id = player.Id, Name = player.Name, AuthId = player.AuthId, Status = player.Status,
-            AvatarId = player.AvatarId, BackgroundId = player.BackgroundId
+            AvatarId = player.AvatarId, BackgroundId = player.BackgroundId,
+            CanReceiveFriendRequests = player.CanReceiveFriendRequests,
+            CanReceiveMessagesFromNonFriends = player.CanReceiveMessagesFromNonFriends,
+            CanJoinToIndividualGroupChatRooms = player.CanJoinToIndividualGroupChatRooms,
+            CanReceiveGroupInvites = player.CanReceiveGroupInvites,
+            CanOtherPlayersSeeFriends = player.CanOtherPlayersSeeFriends
+        };
+
+        public Player ToPlayer() => new()
+        {
+            Id = Id, Name = Name, AuthId = AuthId, Status = Status,
+            AvatarId = AvatarId, BackgroundId = BackgroundId,
+            CanReceiveFriendRequests = CanReceiveFriendRequests,
+            CanReceiveMessagesFromNonFriends = CanReceiveMessagesFromNonFriends,
+            CanJoinToIndividualGroupChatRooms = CanJoinToIndividualGroupChatRooms,
+            CanReceiveGroupInvites = CanReceiveGroupInvites,
+            CanOtherPlayersSeeFriends = CanOtherPlayersSeeFriends
         };
     }
 }

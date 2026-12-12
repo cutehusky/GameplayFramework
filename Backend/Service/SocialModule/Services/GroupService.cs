@@ -1,7 +1,9 @@
 ﻿using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using NpgsqlTypes;
 using Service.ChatModule.Models;
+using Service.ChatModule.Services;
 using Service.PlayerModule.Models;
 using Service.PlayerModule.Repositories;
 using Service.Shared;
@@ -19,7 +21,8 @@ namespace Service.SocialModule.Services;
 // locks the membership limits of IGroupPolicy, the member checks and the pending-state checks can't race.
 // Reads done before the lock (to find the group of an invitation or request) are AsNoTracking and re-read after.
 // A group has exactly one Owner row: the filtered unique index on (GroupId, Role) enforces it.
-public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupPolicy policy)
+public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupPolicy policy,
+    ChatRoomMembershipCache membershipCache)
 {
 
     // ---- Groups ----
@@ -95,8 +98,8 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         return (Attach(result.Group, result.Owner, result.ChatRoomId), result.Count, (string?)result.MyRole);
     }
 
-    // Public groups whose name contains the text (case-insensitive), with the caller's role in each (null where
-    // the caller is not a member). Keyset: Name sort (Name, Id) ascending; Newest sort (CreatedAt, Id) descending.
+    // Public groups matching search terms, name fragments, or an exact group ID, with the caller's role in each.
+    // Keyset: Name sort (Name, Id) ascending; Newest sort (CreatedAt, Id) descending.
     public async Task<Page<(Group Group, int MemberCount, string? MyRole)>> SearchGroupsAsync(
         Guid playerId, 
         string? query, 
@@ -112,8 +115,12 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         var groups = db.Groups.AsNoTracking().Where(g => g.Visibility == GroupVisibility.Public);
         if (text.Length > 0)
         {
-            var pattern = "%" + text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
-            groups = groups.Where(g => EF.Functions.ILike(g.Name, pattern, "\\"));
+            var pattern = SearchText.ContainsPattern(text);
+            Guid? groupId = Guid.TryParse(text, out var parsedId) ? parsedId : null;
+            groups = groups.Where(g => g.Id == groupId
+                || EF.Property<NpgsqlTsVector>(g, SearchText.VectorProperty)
+                    .Matches(EF.Functions.PlainToTsQuery(SearchText.Configuration, text))
+                || EF.Functions.ILike(g.Name, pattern, "\\"));
         }
         if (sort == GroupSearchSort.Newest)
         {
@@ -245,11 +252,16 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         await InGroupTransactionAsync(groupId, async () =>
         {
             await RequireAllowedAsync(groupId, playerId, GroupAction.DeleteGroup, "You can't delete this group.", token);
+            var roomId = await FindGroupChatRoomIdAsync(groupId, token);
+            var memberIds = await db.GroupMembers.Where(m => m.GroupId == groupId)
+                .Select(m => m.PlayerId).ToListAsync(token);
             await db.GroupInvitations.Where(i => i.GroupId == groupId).ExecuteDeleteAsync(token);
             await db.GroupJoinRequests.Where(r => r.GroupId == groupId).ExecuteDeleteAsync(token);
             await db.GroupMembers.Where(m => m.GroupId == groupId).ExecuteDeleteAsync(token);
             // The group's chat room and its messages go with it (cascade): without members nobody could read them.
             await db.Groups.Where(g => g.Id == groupId).ExecuteDeleteAsync(token);
+            if (roomId is { } chatRoomId)
+                await membershipCache.InvalidateAsync(chatRoomId, memberIds, token);
         }, token);
     }
 
@@ -357,7 +369,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             if (member.Role == policy.OwnerRole)
                 throw new GroupException(409, "The owner can't leave. Transfer ownership or delete the group.");
             db.GroupMembers.Remove(member);
-        }, token);
+        }, token, () => InvalidateGroupChatMemberAsync(groupId, playerId, token));
     }
 
     // Owner can remove anyone else; an admin can remove members only.
@@ -374,7 +386,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             if (member.Role == policy.OwnerRole || !policy.AllowAction(actor.Role, actor.Player, action))
                 throw new GroupException(403, "You can't remove this member.");
             db.GroupMembers.Remove(member);
-        }, token);
+        }, token, () => InvalidateGroupChatMemberAsync(groupId, memberId, token));
     }
 
     // Owner only: makes a member an Admin or a Member.
@@ -675,7 +687,8 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     // ---- Helpers ----
 
     // Runs a change to one group: transaction, group lock, the change, save, commit.
-    private async Task InGroupTransactionAsync(Guid groupId, Func<Task> change, CancellationToken token)
+    private async Task InGroupTransactionAsync(Guid groupId, Func<Task> change, CancellationToken token,
+        Func<Task>? beforeCommit = null)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(token);
         await DbLock.WithLockAsync(db, $"group_{groupId:D}", token);
@@ -689,7 +702,21 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             // Only reachable if a check above was bypassed; the locks make these races impossible otherwise.
             throw new GroupException(409, "The group changed meanwhile. Try again.");
         }
+        // Delete membership cache entries while PostgreSQL still holds the deleted member rows locked.
+        if (beforeCommit is not null)
+            await beforeCommit();
         await transaction.CommitAsync(token);
+    }
+
+    private Task<Guid?> FindGroupChatRoomIdAsync(Guid groupId, CancellationToken token) => db.ChatRooms
+        .Where(room => room.GroupId == groupId)
+        .Select(room => (Guid?)room.Id)
+        .SingleOrDefaultAsync(token);
+
+    private async Task InvalidateGroupChatMemberAsync(Guid groupId, Guid playerId, CancellationToken token)
+    {
+        if (await FindGroupChatRoomIdAsync(groupId, token) is { } roomId)
+            await membershipCache.InvalidateAsync(roomId, [playerId], token);
     }
 
     private static bool IsUniqueViolation(DbUpdateException exception) =>

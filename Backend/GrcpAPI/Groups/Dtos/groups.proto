@@ -78,6 +78,7 @@ message CreateGroupReply {
 }
 
 message SearchGroupsRequest {
+  // Name terms, a name fragment, or a group ID. Empty lists public groups.
   string query = 1;
   // name (default) or newest.
   string sort = 4;

@@ -19,6 +19,9 @@ public class Message
     [Key]
     public Guid Id { get; set; }
     
+    // Monotonically increasing within a room.
+    public int SeqId { get; set; }
+
     public required MessageType Type { get; set; }
     public required MessageContentType ContentType { get; set; }
     

@@ -1,60 +1,102 @@
 using LinqToDB;
 using LinqToDB.EntityFrameworkCore;
+using LinqToDB.Linq;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using NpgsqlTypes;
+using Service.PlayerModule.Dtos;
 using Service.PlayerModule.Models;
 using Service.PlayerModule.Policies;
 using Service.PlayerModule.Repositories;
+using Service.PlayerModule.Views;
 using Service.Shared;
 
 namespace Service.PlayerModule.Services;
 
 // Player operations shared by every module and API.
-public sealed class PlayerService(IPlayerRepository players, AppDbContext db, IUserProfilePolicy profilePolicy)
+public sealed class PlayerService(IPlayerRepository playerRepo, AppDbContext db, IUserProfilePolicy profilePolicy,
+    ILogger<PlayerService> logger)
 {
     // Maps a JWT subject (GoTrue user id) to Player.Id, the gameplay ID used by tickets, rosters and
-    // connection tokens. Throws 409 until the profile has been initialized (POST /players/initial).
+    // connection tokens. Throws 404 until the profile has been initialized.
     public async Task<Guid> GetRequiredActivePlayerIdAsync(string authId, CancellationToken cancellationToken)
     {
-        var player = await players.FindByAuthIdAsync(authId, cancellationToken);
-        if (player == null)
-            throw new ServiceException(404, $"Player with auth ID {authId} not found.");
-        if (player.Status != PlayerStatus.Active)
-            throw new ServiceException(403, "Player is banned.");
-        return player.Id;
+        var player = await FindRequiredPlayerAsync(authId, cancellationToken);
+        return RequireActive(player).Id;
     }
     
-    public async Task<Player> InitializePlayerAsync(string authId, string? displayName, CancellationToken cancellationToken)
+    public async Task<PlayerProfileView> InitializePlayerAsync(string authId, string? displayName,
+        CancellationToken cancellationToken)
     {
-        var player = await players.InitializeAsync(authId, displayName, cancellationToken);
+        var player = await playerRepo.InitializeAsync(authId, displayName, cancellationToken);
+        return PlayerProfileView.From(RequireActive(player));
+    }
+
+    public async Task<PlayerProfileView> GetRequiredPlayerAsync(string authId, CancellationToken cancellationToken) =>
+        PlayerProfileView.From(await FindRequiredPlayerAsync(authId, cancellationToken));
+
+    public async Task<PlayerProfileView> GetRequiredPlayerAsync(Guid playerId, CancellationToken cancellationToken)
+        => PlayerProfileView.From(await FindRequiredPlayerAsync(playerId, cancellationToken));
+
+    private async Task<Player> FindRequiredPlayerAsync(Guid playerId, CancellationToken cancellationToken) =>
+        await playerRepo.FindByIdAsync(playerId, cancellationToken)
+        ?? throw new ServiceException(404, $"Player with ID {playerId} not found.");
+
+    private async Task<Player> FindRequiredPlayerAsync(string authId, CancellationToken cancellationToken) =>
+        await playerRepo.FindByAuthIdAsync(authId, cancellationToken)
+        ?? throw new ServiceException(404, $"Player with auth ID {authId} not found.");
+
+    private static Player RequireActive(Player player)
+    {
         if (player.Status != PlayerStatus.Active)
             throw new ServiceException(403, "Player is banned.");
         return player;
     }
-    
-    public async Task<Player> GetRequiredPlayerAsync(string authId, CancellationToken cancellationToken)
+
+    public async Task<PlayerSettings> GetSettingsAsync(string authId, CancellationToken cancellationToken)
     {
-        var player = await players.FindByAuthIdAsync(authId, cancellationToken);
-        return player ?? throw new ServiceException(404, $"Player with auth ID {authId} not found.");
+        var player = await FindRequiredPlayerAsync(authId, cancellationToken);
+        return PlayerSettings.From(RequireActive(player));
+    }
+
+    public async Task UpdateSettingsAsync(string authId, UpdatePlayerSettings request,
+        CancellationToken cancellationToken)
+    {
+        if (request is (null, null, null, null, null))
+            throw new ServiceException(400, "At least one setting must be specified.");
+
+        var update = db.Players.ToLinqToDB()
+            .Where(p => p.AuthId == authId && p.Status == PlayerStatus.Active)
+            .AsUpdatable();
+        if (request.CanReceiveFriendRequests is { } receiveFriendRequests)
+            update = update.Set(p => p.CanReceiveFriendRequests, receiveFriendRequests);
+        if (request.CanReceiveMessagesFromNonFriends is { } receiveMessagesFromNonFriends)
+            update = update.Set(p => p.CanReceiveMessagesFromNonFriends, receiveMessagesFromNonFriends);
+        if (request.CanJoinToIndividualGroupChatRooms is { } joinToIndividualGroupChatRooms)
+            update = update.Set(p => p.CanJoinToIndividualGroupChatRooms, joinToIndividualGroupChatRooms);
+        if (request.CanReceiveGroupInvites is { } receiveGroupInvites)
+            update = update.Set(p => p.CanReceiveGroupInvites, receiveGroupInvites);
+        if (request.CanOtherPlayersSeeFriends is { } otherPlayersSeeFriends)
+            update = update.Set(p => p.CanOtherPlayersSeeFriends, otherPlayersSeeFriends);
+
+        await ApplyPlayerUpdateAsync(update, authId, cancellationToken);
     }
     
-    public async Task<Player> GetRequiredPlayerAsync(Guid playerId, CancellationToken cancellationToken)
-    {
-        var player = await players.FindByIdAsync(playerId, cancellationToken);
-        return player ?? throw new ServiceException(404, $"Player {playerId} not found.");
-    }
-    
-    // Active players whose name contains the text (case-insensitive), or the player with that exact ID, sorted by
-    // name. Leaves out the caller and players blocked either way; IsFriend marks the caller's friends.
+    // Matches search terms, name fragments, or an exact player ID, filtered by status and sorted by name.
+    // Leaves out the caller and players blocked either way; IsFriend marks the caller's friends.
     // Keyset: (Name, Id) ascending.
-    public async Task<Page<(Player Player, bool IsFriend)>> SearchPlayersAsync(string authId, string? query,
-        string? cursor, int? limit, CancellationToken cancellationToken)
+    public async Task<Page<(PlayerProfileView Player, bool IsFriend)>> SearchPlayersAsync(string authId, string? query,
+        string? cursor, int? limit, CancellationToken cancellationToken, PlayerStatus status = PlayerStatus.Active)
     {
+        if (!Enum.IsDefined(status))
+            throw new ServiceException(400, "Invalid player status.");
+
         var take = Paging.ClampLimit(limit);
         var after = Paging.Decode(cursor, 2);
         var callerId = await GetRequiredActivePlayerIdAsync(authId, cancellationToken);
         var text = query?.Trim() ?? string.Empty;
         var candidates = db.Players.AsNoTracking()
-            .Where(p => p.Status == PlayerStatus.Active && p.Id != callerId)
+            .Where(p => p.Status == status && p.Id != callerId)
             .Where(p => !db.BlacklistEntries.Any(b =>
                 (b.PlayerId == callerId && b.BlockedPlayerId == p.Id) ||
                 (b.PlayerId == p.Id && b.BlockedPlayerId == callerId)));
@@ -65,8 +107,10 @@ public sealed class PlayerService(IPlayerRepository players, AppDbContext db, IU
                 $"Enter at least {PlayerModelLimits.SearchMinLength} characters of the name, or a player ID.");
         else
         {
-            var pattern = "%" + text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
-            candidates = candidates.Where(p => EF.Functions.ILike(p.Name, pattern, "\\"));
+            var pattern = SearchText.ContainsPattern(text);
+            candidates = candidates.Where(p => EF.Property<NpgsqlTsVector>(p, SearchText.VectorProperty)
+                    .Matches(EF.Functions.PlainToTsQuery(SearchText.Configuration, text))
+                || EF.Functions.ILike(p.Name, pattern, "\\"));
         }
         if (after is not null)
         {
@@ -83,7 +127,7 @@ public sealed class PlayerService(IPlayerRepository players, AppDbContext db, IU
             .Take(take + 1)
             .Select(p => new
             {
-                Player = p,
+                Player = new PlayerProfileView(p.Id, p.Name, p.AvatarId, p.BackgroundId),
                 IsFriend = db.Friends.Any(f =>
                     (f.PlayerId == callerId && f.FriendId == p.Id) || (f.PlayerId == p.Id && f.FriendId == callerId)),
             }), cancellationToken);
@@ -92,13 +136,12 @@ public sealed class PlayerService(IPlayerRepository players, AppDbContext db, IU
     }
 
     // Changes the player's own name, avatar and/or profile background; null leaves a field unchanged.
-    // IUserProfilePolicy decides which values are allowed. Returns the updated profile.
-    public async Task<Player> UpdateProfileAsync(string authId, string? name, string? avatarId, string? backgroundId,
+    // IUserProfilePolicy decides which values are allowed.
+    public async Task UpdateProfileAsync(string authId, UpdatePlayerProfiles request,
         CancellationToken cancellationToken)
     {
-        var player = await GetRequiredPlayerAsync(authId, cancellationToken);
-        if (player.Status != PlayerStatus.Active)
-            throw new ServiceException(403, "Player is banned.");
+        var player = RequireActive(await FindRequiredPlayerAsync(authId, cancellationToken));
+        var (name, avatarId, backgroundId) = request;
 
         if (name is not null)
         {
@@ -117,18 +160,40 @@ public sealed class PlayerService(IPlayerRepository players, AppDbContext db, IU
             throw new ServiceException(400, backgroundError ?? "This profile background is not allowed.");
 
         if (name is null && avatarId is null && backgroundId is null)
-            return player;
+            return;
 
-        var update = db.Players.ToLinqToDB().Where(p => p.Id == player.Id).AsUpdatable();
+        var update = db.Players.ToLinqToDB()
+            .Where(p => p.Id == player.Id && p.AuthId == authId && p.Status == PlayerStatus.Active)
+            .AsUpdatable();
         if (name is not null)
             update = update.Set(p => p.Name, name);
         if (avatarId is not null)
             update = update.Set(p => p.AvatarId, avatarId);
         if (backgroundId is not null)
             update = update.Set(p => p.BackgroundId, backgroundId);
-        await update.UpdateAsync(cancellationToken);
+        await ApplyPlayerUpdateAsync(update, authId, cancellationToken);
+    }
 
-        await players.InvalidateCacheAsync(player.Id, player.AuthId, cancellationToken);
-        return await GetRequiredPlayerAsync(player.Id, cancellationToken);
+    private async Task ApplyPlayerUpdateAsync(IUpdatable<Player> update, string authId,
+        CancellationToken cancellationToken)
+    {
+        var updatedPlayer = await update.UpdateWithOutputAsync((_, player) => new { player.Id })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (updatedPlayer is not null)
+        {
+            // Complete cache invalidation even if the caller disconnects after the update commits.
+            await DualCacheInvalidate.InvalidateCacheWithDelayAsync(
+                ct => playerRepo.InvalidateCacheAsync(updatedPlayer.Id, authId, ct),
+                TimeSpan.FromSeconds(1 + Random.Shared.NextDouble() * 2), logger, CancellationToken.None);
+            return;
+        }
+
+        var status = await db.Players.AsNoTracking().Where(p => p.AuthId == authId)
+            .Select(p => (PlayerStatus?)p.Status).SingleOrDefaultAsync(cancellationToken);
+        if (status is null)
+            throw new ServiceException(404, $"Player with auth ID {authId} not found.");
+        if (status != PlayerStatus.Active)
+            throw new ServiceException(403, "Player is banned.");
+        throw new ServiceException(409, "The player changed while applying the update. Retry the update.");
     }
 }

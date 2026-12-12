@@ -79,13 +79,13 @@ public sealed class ChatGrpcService(ChatService chat, PlayerService players) : D
         return message.ToInfo();
     }
 
-    public override async Task<MessageInfo> EditMessage(EditMessageRequest request, ServerCallContext context)
+    public override async Task<EditMessageReply> EditMessage(EditMessageRequest request, ServerCallContext context)
     {
         var roomId = GrpcCalls.ParseId(request.RoomId, "room_id");
         var messageId = GrpcCalls.ParseId(request.MessageId, "message_id");
-        var message = await chat.EditMessageAsync(await PlayerIdAsync(context), roomId, messageId,
-            request.Content, context.CancellationToken);
-        return message.ToInfo();
+        var edited = await chat.EditMessageAsync(await PlayerIdAsync(context), roomId, messageId,
+            MessageContentType.Text, request.Content, context.CancellationToken);
+        return new EditMessageReply { Id = edited.Id.ToString("D"), EditedAt = Timestamps.UnixMs(edited.EditedAt) };
     }
 
     public override async Task<Empty> DeleteMessage(MessageIdRequest request, ServerCallContext context)

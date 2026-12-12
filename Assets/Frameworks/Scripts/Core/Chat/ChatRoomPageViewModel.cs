@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.Auth.Services;
 using Frameworks.Scripts.Core.Social;
@@ -111,7 +112,16 @@ namespace Frameworks.Scripts.Core.Chat
                 if (_editing.Value is { } editing)
                 {
                     var updated = await ChatApi.EditMessageAsync(_roomId, editing.Id, text, Lifetime);
-                    _messages.Replace(m => m.Id == updated.Id, updated);
+                    var current = _messages.Items.CurrentValue.FirstOrDefault(m => m.Id == updated.Id);
+                    if (current != null && !current.Deleted && (current.EditedAt ?? 0) <= updated.EditedAt)
+                    {
+                        _messages.Replace(m => m.Id == updated.Id, new ChatMessageInfo
+                        {
+                            Id = current.Id, RoomId = current.RoomId, Type = current.Type,
+                            ContentType = current.ContentType, Content = text, SenderId = current.SenderId,
+                            SenderName = current.SenderName, SentAt = current.SentAt, EditedAt = updated.EditedAt,
+                        });
+                    }
                     _editing.Value = null;
                 }
                 else

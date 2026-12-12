@@ -27,6 +27,12 @@ namespace Frameworks.Scripts.Core.Profile
         public bool IsFriend { get; set; }
     }
 
+    public enum PlayerSearchStatus
+    {
+        Active,
+        Banned
+    }
+
     // The avatars and backgrounds players can choose from (GET /players/appearances).
     public sealed class PlayerAppearanceOptions
     {
@@ -36,6 +42,15 @@ namespace Frameworks.Scripts.Core.Profile
         public string DefaultBackground { get; set; }
         public int NameMinLength { get; set; } = 3;
         public int NameMaxLength { get; set; } = 32;
+    }
+
+    public sealed class PlayerSettingsInfo
+    {
+        public bool CanReceiveFriendRequests { get; set; }
+        public bool CanReceiveMessagesFromNonFriends { get; set; }
+        public bool CanJoinToIndividualGroupChatRooms { get; set; }
+        public bool CanReceiveGroupInvites { get; set; }
+        public bool CanOtherPlayersSeeFriends { get; set; }
     }
 
     // Client for the backend player profile API. Uses the signed-in AuthService client.
@@ -58,6 +73,31 @@ namespace Frameworks.Scripts.Core.Profile
             return JsonConvert.DeserializeObject<PlayerProfileInfo>(json);
         }
 
+        public static async UniTask<PlayerSettingsInfo> GetMySettingsAsync(CancellationToken cancellationToken = default)
+        {
+            var json = await Api.GetAsync<string>("/players/me/settings", cancellationToken: cancellationToken);
+            return JsonConvert.DeserializeObject<PlayerSettingsInfo>(json);
+        }
+
+        public static async UniTask UpdateMySettingsAsync(
+            bool? canReceiveFriendRequests = null,
+            bool? canReceiveMessagesFromNonFriends = null,
+            bool? canJoinToIndividualGroupChatRooms = null,
+            bool? canReceiveGroupInvites = null,
+            bool? canOtherPlayersSeeFriends = null,
+            CancellationToken cancellationToken = default)
+        {
+            var body = JsonConvert.SerializeObject(new
+            {
+                canReceiveFriendRequests,
+                canReceiveMessagesFromNonFriends,
+                canJoinToIndividualGroupChatRooms,
+                canReceiveGroupInvites,
+                canOtherPlayersSeeFriends
+            }, new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore });
+            await Api.PatchJsonAsync<string>("/players/me/settings", body, cancellationToken);
+        }
+
         public static async UniTask<PlayerProfileInfo> GetProfileAsync(string playerId,
             CancellationToken cancellationToken = default)
         {
@@ -66,12 +106,14 @@ namespace Frameworks.Scripts.Core.Profile
             return JsonConvert.DeserializeObject<PlayerProfileInfo>(json);
         }
 
-        // One page of active players whose name contains query (case-insensitive), or the player with that ID,
-        // sorted by name. Leaves out the caller and players blocked either way.
+        // Matches name terms, fragments, or a player ID. Leaves out the caller and players blocked either way.
         public static async UniTask<PageResult<PlayerSearchResult>> SearchPlayersAsync(string query,
-            string cursor = null, int limit = 0, CancellationToken cancellationToken = default)
+            string cursor = null, int limit = 0, CancellationToken cancellationToken = default,
+            PlayerSearchStatus status = PlayerSearchStatus.Active)
         {
             var parameters = new Dictionary<string, string> { ["q"] = query ?? string.Empty };
+            if (status != PlayerSearchStatus.Active)
+                parameters["status"] = status.ToString();
             var json = await Api.GetAsync<string>("/players", queryParams: PageQuery.With(parameters, cursor, limit),
                 cancellationToken: cancellationToken);
             return PageResult<PlayerSearchResult>.Parse(json);
@@ -87,16 +129,28 @@ namespace Frameworks.Scripts.Core.Profile
             return _options = JsonConvert.DeserializeObject<PlayerAppearanceOptions>(json) ?? new PlayerAppearanceOptions();
         }
 
-        // Changes the signed-in player's profile; null leaves a field unchanged. Returns the updated profile.
-        public static async UniTask<PlayerProfileInfo> UpdateMyProfileAsync(string name, string avatarId,
+        // Changes the signed-in player's profile; null leaves a field unchanged.
+        public static async UniTask UpdateMyProfileAsync(string name, string avatarId,
             string backgroundId, CancellationToken cancellationToken = default)
         {
             var body = JsonConvert.SerializeObject(new { name, avatarId, backgroundId },
                 new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore });
-            var json = await Api.PatchJsonAsync<string>("/players/me", body, cancellationToken);
-            var profile = JsonConvert.DeserializeObject<PlayerProfileInfo>(json);
-            // Keeps the cached session (name shown elsewhere) in step with the backend.
-            await AuthService.Instance.GetPlayerSessionAsync(forceRefresh: true, cancellationToken: cancellationToken);
+            await Api.PatchJsonAsync<string>("/players/me", body, cancellationToken);
+        }
+
+        // Refreshes the cached session and the pages that display it after the profile is saved.
+        internal static async UniTask<PlayerProfileInfo> RefreshMyProfileAsync(CancellationToken cancellationToken)
+        {
+            var session = await AuthService.Instance.GetPlayerSessionAsync(forceRefresh: true,
+                cancellationToken: cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var profile = new PlayerProfileInfo
+            {
+                Id = session.PlayerId,
+                Name = session.Name,
+                AvatarId = session.AvatarId,
+                BackgroundId = session.BackgroundId
+            };
             ProfileUpdated?.Invoke(profile);
             return profile;
         }
