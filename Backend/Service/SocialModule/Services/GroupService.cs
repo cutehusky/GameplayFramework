@@ -93,12 +93,13 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             .Where(g => g.Id == groupId)
             .Select(g => new
             {
-                Group = g, g.Owner, ChatRoomId = (Guid?)g.ChatRoom.Id, Count = g.Members.Count,
+                Group = g, g.Owner, ChatRoomId = (Guid?)g.ChatRoom.Id,
+                g.Members.Count,
                 MyRole = g.Members.Where(m => m.PlayerId == playerId).Select(m => m.Role).FirstOrDefault(),
             })
             .FirstOrDefaultAsync(token)
             ?? throw new GroupException(404, "Group not found.");
-        return (Attach(result.Group, result.Owner, result.ChatRoomId), result.Count, (string?)result.MyRole);
+        return (Attach(result.Group, result.Owner, result.ChatRoomId), result.Count, result.MyRole);
     }
 
     // Public groups matching search terms, name fragments, or an exact group ID, with the caller's role in each.
@@ -159,7 +160,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         return Paging.ToPage(rows, take, r => sort == GroupSearchSort.Newest
                 ? Paging.EncodeSorted(sort, r.Group.CreatedAt, r.Group.Id)
                 : Paging.EncodeSorted(sort, r.Group.Name, r.Group.Id))
-            .Map(r => (Attach(r.Group, r.Owner, r.ChatRoomId), r.Count, (string?)r.MyRole));
+            .Map(r => (Attach(r.Group, r.Owner, r.ChatRoomId), r.Count, r.MyRole));
     }
 
     // The caller's groups with their role in each. Keyset: Joined sort (JoinedAt, GroupId) ascending; Recent sort
@@ -208,7 +209,8 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             .Take(take + 1)
             .Select(m => new
             {
-                m.Group, m.Group.Owner, ChatRoomId = (Guid?)m.Group.ChatRoom.Id, Count = m.Group.Members.Count,
+                m.Group, m.Group.Owner, ChatRoomId = (Guid?)m.Group.ChatRoom.Id,
+                m.Group.Members.Count,
                 m.Role, m.JoinedAt,
             })
             .ToListAsync(token);
@@ -741,16 +743,16 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         var messages = await db.Messages.FromSqlRaw($$"""
             WITH updated_room AS (
                 UPDATE "{{nameof(AppDbContext.ChatRooms)}}"
-                SET "{{nameof(ChatRoom.LastSeqId)}}" = "{{nameof(ChatRoom.LastSeqId)}}" + 1,
+                SET "{{nameof(ChatRoom.LastMessageSeqId)}}" = "{{nameof(ChatRoom.LastMessageSeqId)}}" + 1,
                     "{{nameof(ChatRoom.LastActivityAt)}}" = GREATEST("{{nameof(ChatRoom.LastActivityAt)}}", clock_timestamp())
                 WHERE "{{nameof(ChatRoom.GroupId)}}" = {0}
-                RETURNING "{{nameof(ChatRoom.Id)}}", "{{nameof(ChatRoom.LastSeqId)}}", "{{nameof(ChatRoom.LastActivityAt)}}"
+                RETURNING "{{nameof(ChatRoom.Id)}}", "{{nameof(ChatRoom.LastMessageSeqId)}}", "{{nameof(ChatRoom.LastActivityAt)}}"
             )
             INSERT INTO "{{nameof(AppDbContext.Messages)}}" (
                 "{{nameof(Message.Id)}}", "{{nameof(Message.RoomId)}}", "{{nameof(Message.SeqId)}}", "{{nameof(Message.Type)}}",
                 "{{nameof(Message.ContentType)}}", "{{nameof(Message.Content)}}", "{{nameof(Message.Timestamp)}}"
             )
-            SELECT {1}, r."{{nameof(ChatRoom.Id)}}", r."{{nameof(ChatRoom.LastSeqId)}}", {{(int)MessageType.System}},
+            SELECT {1}, r."{{nameof(ChatRoom.Id)}}", r."{{nameof(ChatRoom.LastMessageSeqId)}}", {{(int)MessageType.System}},
                    {{(int)MessageContentType.Text}}, COALESCE((
                        SELECT p."{{nameof(Player.Name)}}" FROM "{{nameof(AppDbContext.Players)}}" p
                        WHERE p."{{nameof(Player.Id)}}" = {2}
@@ -824,7 +826,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         DbLock.WithLockAsync(db, $"group_player_{playerId:D}", token);
 
     private async Task<Guid> GroupOfInvitationAsync(Guid invitationId,
-        System.Linq.Expressions.Expression<Func<GroupInvitation, bool>> visibleTo, CancellationToken token)
+        Expression<Func<GroupInvitation, bool>> visibleTo, CancellationToken token)
     {
         var groupId = await db.GroupInvitations.AsNoTracking()
             .Where(i => i.Id == invitationId)
@@ -835,7 +837,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     }
 
     private async Task<GroupInvitation> PendingInvitationAsync(Guid invitationId,
-        System.Linq.Expressions.Expression<Func<GroupInvitation, bool>> visibleTo, CancellationToken token)
+        Expression<Func<GroupInvitation, bool>> visibleTo, CancellationToken token)
     {
         var invitation = await db.GroupInvitations
             .Where(i => i.Id == invitationId)
@@ -859,7 +861,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     }
 
     private async Task<GroupJoinRequest> PendingJoinRequestAsync(Guid requestId,
-        System.Linq.Expressions.Expression<Func<GroupJoinRequest, bool>> visibleTo, CancellationToken token)
+        Expression<Func<GroupJoinRequest, bool>> visibleTo, CancellationToken token)
     {
         var request = await db.GroupJoinRequests
             .Where(r => r.Id == requestId)

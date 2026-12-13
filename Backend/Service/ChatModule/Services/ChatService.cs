@@ -1,10 +1,13 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Service.ChatModule.Models;
 using Service.ChatModule.Policies;
 using Service.ChatModule.Types;
+using Service.ChatModule.Views;
+using Service.PlayerModule.Models;
 using Service.PlayerModule.Repositories;
 using Service.Shared;
 using Service.SocialModule.Models;
@@ -19,7 +22,8 @@ namespace Service.ChatModule.Services;
 // new, edited and deleted messages.
 public class ChatService(
     AppDbContext db, IPlayerRepository playerRepo, IChatPolicy chatPolicy, ChatRoomMembershipCache membershipCache,
-    ChatRecentMessageCache recentMessageCache, IConnectionMultiplexer redis)
+    ChatRecentMessageCache recentMessageCache, IConnectionMultiplexer redis, ChatReactionCache reactionCache,
+    ChatRoomCounterCache counterCache)
 {
     // ---- Rooms ----
 
@@ -82,6 +86,167 @@ public class ChatService(
             .Where(cr => db.GroupMembers.Any(gm => gm.GroupId == groupId && gm.PlayerId == playerId)))
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new ChatException(404, "Group chat not found, or you are not a member of the group.");
+    }
+
+    public async Task<List<Message>> GetMessagesAsync(
+        Guid playerId,
+        Guid chatroomId,
+        List<Guid> messageIds,
+        CancellationToken cancellationToken)
+    {
+        if (messageIds.Count == 0 || messageIds.Count > 100)
+            throw new ChatException(400, "Must request between 1 and 100 messages.");
+
+        await AuthorizeMessageReadAsync(playerId, chatroomId, cancellationToken);
+        var ids = messageIds.Distinct().ToArray();
+        var query = db.Messages.AsNoTracking().Where(m => m.RoomId == chatroomId);
+        var hits = await recentMessageCache.GetManyAsync(chatroomId, ids, cancellationToken);
+        var cached = hits ?? [];
+        if (cached.Count > 0)
+        {
+            // Apply the same stale/deleted text protection as history, without loading message bodies.
+            var hitIds = cached.Select(m => m.Id).ToArray();
+            var versions = await query.Where(m => hitIds.Contains(m.Id))
+                .Select(m => new { m.Id, m.SeqId, m.MutationSeqId, m.EditedAt, m.DeletedAt })
+                .ToDictionaryAsync(m => m.Id, cancellationToken);
+            cached.RemoveAll(m => !versions.TryGetValue(m.Id, out var version) ||
+                m.SeqId != version.SeqId || m.MutationSeqId != version.MutationSeqId ||
+                m.EditedAt != version.EditedAt || m.DeletedAt != version.DeletedAt);
+            await AttachSendersAsync(cached, cancellationToken);
+        }
+
+        var byId = cached.ToDictionary(m => m.Id);
+        var missing = ids.Where(id => !byId.ContainsKey(id)).ToArray();
+        if (missing.Length > 0)
+        {
+            var rows = await query.Where(m => missing.Contains(m.Id))
+                .Include(m => m.Sender).ToListAsync(cancellationToken);
+            if (hits != null && rows.Count > 0)
+                await recentMessageCache.RepairPayloadsAsync(chatroomId, rows, cancellationToken);
+            foreach (var row in rows)
+                byId[row.Id] = row;
+        }
+        return ids.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+    }
+
+    public async Task<List<MessageReactions>> GetReactionsAsync(Guid playerId, Guid roomId,
+        List<Guid> messageIds, CancellationToken token)
+    {
+        if (messageIds.Count < 1 || messageIds.Count > reactionCache.MaxBatchSize)
+            throw new ChatException(400, $"Must request between 1 and {reactionCache.MaxBatchSize} messages.");
+        await AuthorizeMessageReadAsync(playerId, roomId, token);
+        var ids = messageIds.Distinct().ToArray();
+        var lookup = await reactionCache.GetManyAsync(roomId, ids, token);
+        var missing = ids.Where(id => !lookup.Hits.ContainsKey(id)).ToArray();
+        if (missing.Length == 0)
+            return ids.Select(id => lookup.Hits[id]).ToList();
+
+        var groups = await db.Messages.AsNoTracking()
+            .Where(m => m.RoomId == roomId && m.DeletedAt == null && missing.Contains(m.Id))
+            .Select(m => new MessageReactions(m.Id, m.Reactions.Where(r => r.DeletedAt == null)
+                .OrderBy(r => r.Timestamp)
+                .Select(r => new ReactionInfo(r.PlayerId, r.Emoji, r.Timestamp)).ToList()))
+            .ToListAsync(token);
+        // Only messages returned by the authorized query can seed the cache, including empty lists.
+        await reactionCache.StoreManyAsync(roomId, lookup, groups, token);
+        foreach (var group in groups)
+            lookup.Hits[group.MessageId] = group;
+        return ids.Where(lookup.Hits.ContainsKey).Select(id => lookup.Hits[id]).ToList();
+    }
+
+    public async Task AddReactionAsync(Guid playerId, Guid roomId, Guid messageId, string reaction,
+        CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(reaction) || reaction.Length > 64)
+            throw new ChatException(400, "Invalid reaction.");
+        await chatPolicy.ValidateReactionAsync(playerId, roomId, reaction);
+        const string sql = $$"""
+            WITH advanced AS (
+                UPDATE "{{nameof(AppDbContext.ChatRooms)}}" room
+                SET "{{nameof(ChatRoom.LastReactionMutationSeqId)}}" = room."{{nameof(ChatRoom.LastReactionMutationSeqId)}}" + 1
+                FROM "{{nameof(AppDbContext.Messages)}}" m
+                WHERE room."{{nameof(ChatRoom.Id)}}" = {0}
+                  AND room."{{nameof(ChatRoom.DeactivatedAt)}}" IS NULL
+                  AND m."{{nameof(Message.RoomId)}}" = room."{{nameof(ChatRoom.Id)}}"
+                  AND m."{{nameof(Message.Id)}}" = {1}
+                  AND m."{{nameof(Message.DeletedAt)}}" IS NULL
+                  AND (
+                      (room."{{nameof(ChatRoom.Type)}}" = {4}
+                       AND {2} IN (room."{{nameof(ChatRoom.PlayerId1)}}", room."{{nameof(ChatRoom.PlayerId2)}}"))
+                      OR (room."{{nameof(ChatRoom.Type)}}" = {5} AND EXISTS (
+                          SELECT 1 FROM "{{nameof(AppDbContext.GroupMembers)}}" gm
+                          WHERE gm."{{nameof(GroupMember.GroupId)}}" = room."{{nameof(ChatRoom.GroupId)}}"
+                            AND gm."{{nameof(GroupMember.PlayerId)}}" = {2}
+                      ))
+                  )
+                RETURNING room."{{nameof(ChatRoom.LastReactionMutationSeqId)}}"
+            )
+            INSERT INTO "{{nameof(MessageReaction)}}" (
+                "{{nameof(MessageReaction.Id)}}", "{{nameof(MessageReaction.MessageId)}}", "{{nameof(MessageReaction.PlayerId)}}",
+                "{{nameof(MessageReaction.Emoji)}}", "{{nameof(MessageReaction.Timestamp)}}", "{{nameof(MessageReaction.MutationSeqId)}}"
+            )
+            SELECT {6}, {1}, {2}, {3}, clock_timestamp(), "{{nameof(ChatRoom.LastReactionMutationSeqId)}}" FROM advanced
+            RETURNING "{{nameof(MessageReaction.MutationSeqId)}}"
+            """;
+        List<long> result;
+        try
+        {
+            result = await db.Database.SqlQueryRaw<long>(sql, roomId, messageId, playerId, reaction,
+                (int)ChatRoomType.DirectMessage, (int)ChatRoomType.Group, Guid.CreateVersion7()).ToListAsync(token);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation &&
+                                           ex.ConstraintName == "IX_MessageReaction_MessageId_PlayerId_Emoji")
+        {
+            // A duplicate rolls back the room increment along with the insert.
+            return;
+        }
+        if (result.Count == 0)
+            throw new ChatException(404, "Message not found or unavailable.");
+        await reactionCache.InvalidateAndPublishAsync(roomId, messageId, result.Single(), added: true);
+    }
+
+    public async Task RemoveReactionAsync(Guid playerId, Guid roomId, Guid messageId, string reaction,
+        CancellationToken token)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
+        const string sql = $$"""
+            WITH advanced AS (
+                UPDATE "{{nameof(AppDbContext.ChatRooms)}}" room
+                SET "{{nameof(ChatRoom.LastReactionMutationSeqId)}}" = room."{{nameof(ChatRoom.LastReactionMutationSeqId)}}" + 1
+                WHERE room."{{nameof(ChatRoom.Id)}}" = {0}
+                  AND room."{{nameof(ChatRoom.DeactivatedAt)}}" IS NULL
+                  AND (
+                      (room."{{nameof(ChatRoom.Type)}}" = {4}
+                       AND {2} IN (room."{{nameof(ChatRoom.PlayerId1)}}", room."{{nameof(ChatRoom.PlayerId2)}}"))
+                      OR (room."{{nameof(ChatRoom.Type)}}" = {5} AND EXISTS (
+                          SELECT 1 FROM "{{nameof(AppDbContext.GroupMembers)}}" gm
+                          WHERE gm."{{nameof(GroupMember.GroupId)}}" = room."{{nameof(ChatRoom.GroupId)}}"
+                            AND gm."{{nameof(GroupMember.PlayerId)}}" = {2}
+                      ))
+                  )
+                RETURNING room."{{nameof(ChatRoom.Id)}}", room."{{nameof(ChatRoom.LastReactionMutationSeqId)}}"
+            )
+            UPDATE "{{nameof(MessageReaction)}}" r
+            SET "{{nameof(MessageReaction.DeletedAt)}}" = clock_timestamp(),
+                "{{nameof(MessageReaction.MutationSeqId)}}" = advanced."{{nameof(ChatRoom.LastReactionMutationSeqId)}}"
+            FROM advanced JOIN "{{nameof(AppDbContext.Messages)}}" m
+              ON m."{{nameof(Message.RoomId)}}" = advanced."{{nameof(ChatRoom.Id)}}"
+            WHERE m."{{nameof(Message.Id)}}" = {1} AND m."{{nameof(Message.DeletedAt)}}" IS NULL
+              AND r."{{nameof(MessageReaction.MessageId)}}" = m."{{nameof(Message.Id)}}"
+              AND r."{{nameof(MessageReaction.PlayerId)}}" = {2} AND r."{{nameof(MessageReaction.Emoji)}}" = {3}
+              AND r."{{nameof(MessageReaction.DeletedAt)}}" IS NULL
+            RETURNING r."{{nameof(MessageReaction.MutationSeqId)}}"
+            """;
+        var result = await db.Database.SqlQueryRaw<long>(sql, roomId, messageId, playerId, reaction,
+            (int)ChatRoomType.DirectMessage, (int)ChatRoomType.Group).ToListAsync(token);
+        if (result.Count == 0)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw new ChatException(404, "Message not found or unavailable, or reaction not set.");
+        }
+        var sequence = result.Single();
+        await transaction.CommitAsync(token);
+        await reactionCache.InvalidateAndPublishAsync(roomId, messageId, sequence, added: false);
     }
 
     // Returns the direct room between the two players, creating it when there is none (Created tells which).
@@ -195,14 +360,21 @@ public class ChatService(
             if (observed is { Messages.Count: > 0 } &&
                 await GetCachedHistoryAsync(query, observed.Messages, take, cancellationToken) is { } cached)
                 return cached;
+            if (observed is { LastMessageSeqId: null })
+            {
+                var counters = await counterCache.GetAsync(chatroomId, cancellationToken);
+                observed = observed with { LastMessageSeqId = counters.LastSeqId };
+            }
         }
         var rows = await query
             .Include(m => m.Sender)
             .OrderByDescending(m => m.SeqId)
             .Take(take + 1)
             .ToListAsync(cancellationToken);
-        if (observed is not null && (observed.Messages.Count > 0 || rows.Count > 0))
-            await recentMessageCache.RepairAsync(chatroomId, observed, rows, rows.Count <= take, cancellationToken);
+        if (observed is not null)
+            await Task.WhenAll(
+                recentMessageCache.RepairPayloadsAsync(chatroomId, rows, cancellationToken),
+                recentMessageCache.RepairIndexAsync(chatroomId, observed, rows, rows.Count <= take, cancellationToken));
         return Paging.ToPage(rows, take, MessageCursor);
     }
 
@@ -215,17 +387,23 @@ public class ChatService(
         var versions = await query
             .OrderByDescending(m => m.SeqId)
             .Take(take + 1)
-            .Select(m => new { m.Id, m.SeqId, m.EditedAt, m.DeletedAt })
+            .Select(m => new { m.Id, m.SeqId, m.MutationSeqId, m.EditedAt, m.DeletedAt })
             .ToListAsync(token);
         var count = Math.Min(versions.Count, take);
         if (cached.Count < count || cached.Count > versions.Count
             || cached.Take(count).Where((m, i) =>
                 m.Id != versions[i].Id || m.SeqId != versions[i].SeqId ||
-                m.EditedAt != versions[i].EditedAt || m.DeletedAt != versions[i].DeletedAt).Any())
+                m.MutationSeqId != versions[i].MutationSeqId || m.EditedAt != versions[i].EditedAt || m.DeletedAt != versions[i].DeletedAt).Any())
             return null;
 
         if (cached.Count > count)
             cached.RemoveRange(count, cached.Count - count);
+        await AttachSendersAsync(cached, token);
+        return new Page<Message>(cached, versions.Count > take ? MessageCursor(cached[^1]) : null);
+    }
+
+    private async Task AttachSendersAsync(List<Message> cached, CancellationToken token)
+    {
         var senderIds = cached
             .Where(m => m.SenderId.HasValue)
             .Select(m => m.SenderId!.Value);
@@ -233,7 +411,6 @@ public class ChatService(
         foreach (var message in cached)
             if (message.SenderId is { } senderId)
                 message.Sender = senders.GetValueOrDefault(senderId);
-        return new Page<Message>(cached, versions.Count > take ? MessageCursor(cached[^1]) : null);
     }
 
     public async IAsyncEnumerable<ChatRoomEvent> ListenAsync(Guid playerId, Guid roomId,
@@ -262,13 +439,16 @@ public class ChatService(
 
             if (await membershipCache.IsMemberAsync(roomId, playerId, token) is not true)
                 throw new ChatException(503, "The chat stream requires a current room access grant. Try again.");
-            var sequence = await recentMessageCache.GetLatestSequenceAsync(roomId, token);
-            yield return new ChatRoomEvent("ready", LastSeqId: sequence);
+            var current = await counterCache.GetAsync(roomId, token);
+            var sequence = current.LastSeqId;
+            yield return new ChatRoomEvent("ready", LastSeqId: sequence,
+                LastReactionMutationSeqId: current.LastReactionMutationSeqId, LastMessageMutationSeqId: current.LastMessageMutationSeqId);
 
+            var nextHeartbeat = Environment.TickCount64 + 15_000;
             while (!lifetime.IsCancellationRequested)
             {
                 using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                heartbeat.CancelAfter(TimeSpan.FromSeconds(15));
+                heartbeat.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, nextHeartbeat - Environment.TickCount64)));
                 var hasEvent = false;
                 try
                 {
@@ -286,17 +466,25 @@ public class ChatService(
                 if (await membershipCache.IsMemberAsync(roomId, playerId, token) is not true)
                     yield break;
 
-                if (!hasEvent)
+                if (!hasEvent || Environment.TickCount64 >= nextHeartbeat)
                 {
-                    var latest = await recentMessageCache.GetLatestSequenceAsync(roomId, token);
-                    sequence = Math.Max(sequence, latest);
-                    yield return new ChatRoomEvent("heartbeat", LastSeqId: sequence);
+                    nextHeartbeat = Environment.TickCount64 + 15_000;
+                    current = await counterCache.GetAsync(roomId, token);
+                    sequence = Math.Max(sequence, current.LastSeqId);
+                    yield return new ChatRoomEvent("heartbeat", LastSeqId: sequence,
+                        LastReactionMutationSeqId: current.LastReactionMutationSeqId, LastMessageMutationSeqId: current.LastMessageMutationSeqId);
                 }
-                else if (signal is { Kind: ChatRoomSignal.MemberJoined or ChatRoomSignal.MemberLeft,
+                if (signal is { Kind: ChatRoomSignal.MemberJoined or ChatRoomSignal.MemberLeft,
                              PlayerId: { } memberId, GroupId: { } groupId })
                 {
                     sequence = Math.Max(sequence, signal.LastSeqId);
                     yield return new ChatRoomEvent(signal.Kind, LastSeqId: sequence, PlayerId: memberId, GroupId: groupId);
+                }
+                else if (signal is { Kind: ChatRoomSignal.ReactionSet or ChatRoomSignal.ReactionUnset,
+                             MessageId: { } changedId })
+                {
+                    yield return new ChatRoomEvent(signal.Kind, LastSeqId: sequence, MessageId: changedId,
+                        ReactionSeqId: signal.ReactionSeqId);
                 }
                 else if (signal?.Message is { } message && message.RoomId == roomId)
                 {
@@ -340,18 +528,18 @@ public class ChatService(
         Guid chatroomId,
         MessageContentType contentType,
         string content,
+        Guid? replyToMessageId,
         CancellationToken cancellationToken)
     {
         ValidateContent(content, contentType);
         await chatPolicy.CheckSendMessageAsync(playerId, chatroomId, cancellationToken);
 
         var messageId = Guid.CreateVersion7();
-        await recentMessageCache.PrepareSendAsync(chatroomId, messageId, cancellationToken);
         // Updating the room row serializes sequence allocation for concurrent sends.
-        var inserted = await db.Messages.FromSqlRaw($$"""
+        var insert = db.Messages.FromSqlRaw($$"""
             WITH updated_room AS (
                 UPDATE "{{nameof(AppDbContext.ChatRooms)}}"
-                SET "{{nameof(ChatRoom.LastSeqId)}}" = "{{nameof(ChatRoom.LastSeqId)}}" + 1,
+                SET "{{nameof(ChatRoom.LastMessageSeqId)}}" = "{{nameof(ChatRoom.LastMessageSeqId)}}" + 1,
                     "{{nameof(ChatRoom.LastActivityAt)}}" = GREATEST("{{nameof(ChatRoom.LastActivityAt)}}", clock_timestamp())
                 WHERE "{{nameof(ChatRoom.Id)}}" = {0}
                   AND "{{nameof(ChatRoom.DeactivatedAt)}}" IS NULL
@@ -367,22 +555,72 @@ public class ChatService(
                              AND gm."{{nameof(GroupMember.PlayerId)}}" = {1}
                        ))
                   )
-                RETURNING "{{nameof(ChatRoom.Id)}}", "{{nameof(ChatRoom.LastSeqId)}}", "{{nameof(ChatRoom.LastActivityAt)}}"
+                RETURNING "{{nameof(ChatRoom.Id)}}", "{{nameof(ChatRoom.LastMessageSeqId)}}", "{{nameof(ChatRoom.LastActivityAt)}}"
             )
             INSERT INTO "{{nameof(AppDbContext.Messages)}}" (
                 "{{nameof(Message.Id)}}", "{{nameof(Message.RoomId)}}", "{{nameof(Message.SeqId)}}", "{{nameof(Message.Type)}}",
-                "{{nameof(Message.ContentType)}}", "{{nameof(Message.Content)}}", "{{nameof(Message.Timestamp)}}", "{{nameof(Message.SenderId)}}"
+                "{{nameof(Message.ContentType)}}", "{{nameof(Message.Content)}}", "{{nameof(Message.Timestamp)}}", "{{nameof(Message.SenderId)}}",
+                "{{nameof(Message.ReplyToMessageId)}}"
             )
-            SELECT {2}, "{{nameof(ChatRoom.Id)}}", "{{nameof(ChatRoom.LastSeqId)}}", {{(int)MessageType.User}},
-                   {3}, {4}, "{{nameof(ChatRoom.LastActivityAt)}}", {1}
+            SELECT {2}, "{{nameof(ChatRoom.Id)}}", "{{nameof(ChatRoom.LastMessageSeqId)}}", {{(int)MessageType.User}},
+                   {3}, {4}, "{{nameof(ChatRoom.LastActivityAt)}}", {1}, {5}::uuid
             FROM updated_room
             RETURNING *;
-            """, chatroomId, playerId, messageId, (int)contentType, content).AsNoTracking().ToListAsync(cancellationToken);
-        var message = inserted.SingleOrDefault()
-            ?? throw new ChatException(409, "This chat room is closed.");
+            """, chatroomId, playerId, messageId, (int)contentType, content, replyToMessageId!).AsNoTracking();
+        Message message;
+        try
+        {
+            var inserted = await insert.ToListAsync(cancellationToken);
+            message = inserted.SingleOrDefault() ?? throw new ChatException(409, "This chat room is closed.");
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.ForeignKeyViolation &&
+                                           ex.ConstraintName == "FK_Messages_RoomReply")
+        {
+            throw new ChatException(404, "Original message not found in this room.");
+        }
 
         await recentMessageCache.AddAsync(chatroomId, message);
-        return new SentMessage(message.Id, message.Timestamp, message.SeqId);
+        return new SentMessage(message.Id, message.Timestamp, message.SeqId, message.ReplyToMessageId);
+    }
+
+    // Reporting requires read access, even if posting in the conversation is disabled.
+    public async Task ReportMessageAsync(string authId, Guid roomId, Guid messageId, string reason,
+        CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(reason) || reason.Length > ChatModelLimits.ReportReasonMaxLength ||
+            reason.Contains('\0'))
+            throw new ChatException(400, $"Enter a report reason of 1–{ChatModelLimits.ReportReasonMaxLength} characters.");
+
+        // Check membership and the message in the insert itself. Reports are private and do not
+        // advance room counters or generate notifications.
+        const string sql = $$"""
+            INSERT INTO "{{nameof(MessageReport)}}" (
+                "{{nameof(MessageReport.Id)}}", "{{nameof(MessageReport.MessageId)}}",
+                "{{nameof(MessageReport.ReporterId)}}", "{{nameof(MessageReport.Reason)}}", "{{nameof(MessageReport.Timestamp)}}"
+            )
+            SELECT {0}, m."{{nameof(Message.Id)}}", reporter."{{nameof(Player.Id)}}", {2}, clock_timestamp()
+            FROM "{{nameof(AppDbContext.Messages)}}" m
+            JOIN "{{nameof(AppDbContext.ChatRooms)}}" room ON room."{{nameof(ChatRoom.Id)}}" = m."{{nameof(Message.RoomId)}}"
+            JOIN "{{nameof(AppDbContext.Players)}}" reporter ON reporter."{{nameof(Player.AuthId)}}" = {1}
+            WHERE reporter."{{nameof(Player.Status)}}" = {8}
+              AND room."{{nameof(ChatRoom.Id)}}" = {3} AND m."{{nameof(Message.Id)}}" = {4}
+              AND m."{{nameof(Message.Type)}}" = {5} AND m."{{nameof(Message.SenderId)}}" <> reporter."{{nameof(Player.Id)}}"
+              AND m."{{nameof(Message.DeletedAt)}}" IS NULL
+              AND (
+                  (room."{{nameof(ChatRoom.Type)}}" = {6}
+                   AND reporter."{{nameof(Player.Id)}}" IN (room."{{nameof(ChatRoom.PlayerId1)}}", room."{{nameof(ChatRoom.PlayerId2)}}"))
+                  OR (room."{{nameof(ChatRoom.Type)}}" = {7} AND EXISTS (
+                      SELECT 1 FROM "{{nameof(AppDbContext.GroupMembers)}}" gm
+                      WHERE gm."{{nameof(GroupMember.GroupId)}}" = room."{{nameof(ChatRoom.GroupId)}}"
+                        AND gm."{{nameof(GroupMember.PlayerId)}}" = reporter."{{nameof(Player.Id)}}"
+                  ))
+              )
+            """;
+        var inserted = await db.Database.ExecuteSqlRawAsync(sql,
+            [Guid.CreateVersion7(), authId, reason.Trim(), roomId, messageId, (int)MessageType.User,
+                (int)ChatRoomType.DirectMessage, (int)ChatRoomType.Group, (int)PlayerStatus.Active], token);
+        if (inserted == 0)
+            throw new ChatException(404, "This message is unavailable for reporting.");
     }
 
     // The sender only. Returns the message ID and the stored edit timestamp.
@@ -395,40 +633,9 @@ public class ChatService(
         CancellationToken cancellationToken)
     {
         ValidateContent(newContent, contentType);
-        var rows = await db.Messages.FromSqlRaw($$"""
-            UPDATE "{{nameof(AppDbContext.Messages)}}" m
-            SET "{{nameof(Message.Content)}}" = {0},
-                "{{nameof(Message.EditedAt)}}" = GREATEST(clock_timestamp(), m."{{nameof(Message.EditedAt)}}" + interval '1 microsecond')
-            WHERE m."{{nameof(Message.Id)}}" = {1}
-              AND m."{{nameof(Message.RoomId)}}" = {2}
-              AND m."{{nameof(Message.SenderId)}}" = {3}
-              AND m."{{nameof(Message.Type)}}" = {{(int)MessageType.User}}
-              AND m."{{nameof(Message.ContentType)}}" = {4}
-              AND m."{{nameof(Message.DeletedAt)}}" IS NULL
-              AND EXISTS (
-                  SELECT 1
-                  FROM "{{nameof(AppDbContext.ChatRooms)}}" cr
-                  WHERE cr."{{nameof(ChatRoom.Id)}}" = m."{{nameof(Message.RoomId)}}"
-                    AND cr."{{nameof(ChatRoom.DeactivatedAt)}}" IS NULL
-                    AND (
-                        (cr."{{nameof(ChatRoom.Type)}}" = {{(int)ChatRoomType.DirectMessage}}
-                         AND (cr."{{nameof(ChatRoom.PlayerId1)}}" = {3} OR cr."{{nameof(ChatRoom.PlayerId2)}}" = {3}))
-                        OR
-                        (cr."{{nameof(ChatRoom.Type)}}" = {{(int)ChatRoomType.Group}}
-                         AND EXISTS (
-                             SELECT 1
-                             FROM "{{nameof(AppDbContext.GroupMembers)}}" gm
-                             WHERE gm."{{nameof(GroupMember.GroupId)}}" = cr."{{nameof(ChatRoom.GroupId)}}"
-                               AND gm."{{nameof(GroupMember.PlayerId)}}" = {3}
-                         ))
-                    )
-              )
-            RETURNING m.*
-            """, newContent, messageId, chatroomId, playerId, (int)contentType).AsNoTracking().ToListAsync(cancellationToken);
-        var edited = rows.SingleOrDefault()
-            ?? throw new ChatException(404, "Message not found, or you are not the sender");
+        var edited = await MutateMessageAsync(playerId, chatroomId, messageId, newContent, contentType, cancellationToken);
         await recentMessageCache.UpdateAsync(chatroomId, edited);
-        return new EditedMessage(edited.Id, edited.EditedAt!.Value);
+        return new EditedMessage(edited.Id, edited.EditedAt!.Value, edited.MutationSeqId);
     }
 
     // The sender only. The message stays in the history as deleted, without its content.
@@ -438,37 +645,56 @@ public class ChatService(
         Guid messageId,
         CancellationToken cancellationToken)
     {
+        var deleted = await MutateMessageAsync(playerId, chatroomId, messageId, null, null, cancellationToken);
+        await reactionCache.InvalidateAsync(chatroomId, messageId);
+        await recentMessageCache.UpdateAsync(chatroomId, deleted);
+    }
+
+    // A null body means soft deletion. Only an authorized, successfully changed row advances the room.
+    private async Task<Message> MutateMessageAsync(Guid playerId, Guid roomId, Guid messageId, string? content,
+        MessageContentType? contentType, CancellationToken token)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
         var rows = await db.Messages.FromSqlRaw($$"""
+            WITH advanced AS (
+                UPDATE "{{nameof(AppDbContext.ChatRooms)}}" room
+                SET "{{nameof(ChatRoom.LastMessageMutationSeqId)}}" = room."{{nameof(ChatRoom.LastMessageMutationSeqId)}}" + 1
+                WHERE room."{{nameof(ChatRoom.Id)}}" = {0}
+                  AND room."{{nameof(ChatRoom.DeactivatedAt)}}" IS NULL
+                  AND (
+                      (room."{{nameof(ChatRoom.Type)}}" = {{(int)ChatRoomType.DirectMessage}}
+                       AND {2} IN (room."{{nameof(ChatRoom.PlayerId1)}}", room."{{nameof(ChatRoom.PlayerId2)}}"))
+                      OR (room."{{nameof(ChatRoom.Type)}}" = {{(int)ChatRoomType.Group}} AND EXISTS (
+                          SELECT 1 FROM "{{nameof(AppDbContext.GroupMembers)}}" gm
+                          WHERE gm."{{nameof(GroupMember.GroupId)}}" = room."{{nameof(ChatRoom.GroupId)}}"
+                            AND gm."{{nameof(GroupMember.PlayerId)}}" = {2}
+                      ))
+                  )
+                RETURNING room."{{nameof(ChatRoom.Id)}}", room."{{nameof(ChatRoom.LastMessageMutationSeqId)}}"
+            )
             UPDATE "{{nameof(AppDbContext.Messages)}}" m
-            SET "{{nameof(Message.DeletedAt)}}" = clock_timestamp()
-            WHERE m."{{nameof(Message.Id)}}" = {0}
-              AND m."{{nameof(Message.RoomId)}}" = {1}
+            SET "{{nameof(Message.MutationSeqId)}}" = advanced."{{nameof(ChatRoom.LastMessageMutationSeqId)}}",
+                "{{nameof(Message.Content)}}" = COALESCE({3}::text, m."{{nameof(Message.Content)}}"),
+                "{{nameof(Message.EditedAt)}}" = CASE WHEN {3}::text IS NULL THEN m."{{nameof(Message.EditedAt)}}"
+                    ELSE GREATEST(clock_timestamp(), m."{{nameof(Message.EditedAt)}}" + interval '1 microsecond') END,
+                "{{nameof(Message.DeletedAt)}}" = CASE WHEN {3}::text IS NULL THEN clock_timestamp() END
+            FROM advanced
+            WHERE m."{{nameof(Message.RoomId)}}" = advanced."{{nameof(ChatRoom.Id)}}"
+              AND m."{{nameof(Message.Id)}}" = {1}
               AND m."{{nameof(Message.SenderId)}}" = {2}
               AND m."{{nameof(Message.Type)}}" = {{(int)MessageType.User}}
+              AND ({4}::int IS NULL OR m."{{nameof(Message.ContentType)}}" = {4}::int)
               AND m."{{nameof(Message.DeletedAt)}}" IS NULL
-              AND EXISTS (
-                  SELECT 1
-                  FROM "{{nameof(AppDbContext.ChatRooms)}}" cr
-                  WHERE cr."{{nameof(ChatRoom.Id)}}" = m."{{nameof(Message.RoomId)}}"
-                    AND cr."{{nameof(ChatRoom.DeactivatedAt)}}" IS NULL
-                    AND (
-                        (cr."{{nameof(ChatRoom.Type)}}" = {{(int)ChatRoomType.DirectMessage}}
-                         AND (cr."{{nameof(ChatRoom.PlayerId1)}}" = {2} OR cr."{{nameof(ChatRoom.PlayerId2)}}" = {2}))
-                        OR
-                        (cr."{{nameof(ChatRoom.Type)}}" = {{(int)ChatRoomType.Group}}
-                         AND EXISTS (
-                             SELECT 1
-                             FROM "{{nameof(AppDbContext.GroupMembers)}}" gm
-                             WHERE gm."{{nameof(GroupMember.GroupId)}}" = cr."{{nameof(ChatRoom.GroupId)}}"
-                               AND gm."{{nameof(GroupMember.PlayerId)}}" = {2}
-                         ))
-                    )
-              )
             RETURNING m.*
-            """, messageId, chatroomId, playerId).AsNoTracking().ToListAsync(cancellationToken);
-        var deleted = rows.SingleOrDefault()
-            ?? throw new ChatException(404, "Message not found, or you are not the sender");
-        await recentMessageCache.UpdateAsync(chatroomId, deleted);
+            """, roomId, messageId, playerId, content!, ((int?)contentType)!).AsNoTracking().ToListAsync(token);
+        if (rows.Count == 0)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw new ChatException(404, "Message not found, or you are not the sender");
+        }
+        var message = rows.Single();
+        await transaction.CommitAsync(token);
+        return message;
     }
 
     // ---- Helpers ----
@@ -528,8 +754,8 @@ public class ChatService(
               )
             """, chatroomId, playerId).ToListAsync(token);
         var isMember = visible.Count > 0;
-        await transaction.CommitAsync(token);
         await membershipCache.RememberAsync(chatroomId, playerId, reservation, isMember, token);
+        await transaction.CommitAsync(token);
         if (!isMember)
             throw new ChatException(404, "Chat room not found.");
     }
@@ -545,8 +771,8 @@ public class ChatService(
         .Include(cr => cr.Player2)
         .Include(cr => cr.Group)
         .LeftJoin(db.Messages.Include(m => m.Sender),
-            room => new { RoomId = (Guid?)room.Id, SeqId = room.LastSeqId },
-            message => new { message.RoomId, message.SeqId },
+            room => new { RoomId = room.Id, SeqId = room.LastMessageSeqId },
+            message => new { message.RoomId, SeqId = (long)message.SeqId },
             (room, message) => new ChatRoomSummary(room, message));
 
     private async Task LockPlayersAsync(List<Guid> playerIds, CancellationToken token)

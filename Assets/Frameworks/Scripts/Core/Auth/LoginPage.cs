@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace Frameworks.Scripts.Core.Auth
 {
-    public class LoginPageView: UIViewPage<LoginPageViewModel>
+    public class LoginPage: UIViewPage<LoginPageViewModel>
     {
         [SerializeField]
         private LoginDialog loginDialog;

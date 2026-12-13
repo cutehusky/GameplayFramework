@@ -1,3 +1,4 @@
+using System;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.UI;
 using Frameworks.Scripts.UI;
@@ -14,6 +15,7 @@ namespace Frameworks.Scripts.Core.Chat
     public class ChatRoomPage : BackendPage<ChatRoomPageViewModel>
     {
         private static readonly Vector3 FlippedRow = new(1f, -1f, 1f);
+        private ReportMessageDialog _reportDialog;
 
         [Header("Header")]
         [SerializeField] private Button backButton;
@@ -44,6 +46,7 @@ namespace Frameworks.Scripts.Core.Chat
 
         protected override void BindPage()
         {
+            _reportDialog = new ReportMessageDialog(transform, messageInput, sendButton, backButton, ViewModel);
             messageInput.characterLimit = ChatApi.MessageMaxLength;
             messageInput.BindTo(ViewModel.Draft, this);
 
@@ -59,11 +62,26 @@ namespace Frameworks.Scripts.Core.Chat
                 UpdateComposer();
                 list.RefreshVisible();
             }).AddTo(this);
+            var composer = messageInput.transform.parent;
+            var preview = ChatMessageRow.CreatePreview(composer.parent, titleLabel);
+            preview.transform.SetSiblingIndex(composer.GetSiblingIndex());
+            ViewModel.PreviewUpdates.Subscribe(_ => list.RefreshVisible()).AddTo(this);
+            ViewModel.Replying.Subscribe(reply =>
+            {
+                preview.gameObject.SetActive(reply != null);
+                preview.text = reply == null ? "" : "Replying to " + ChatRoomPageViewModel.PreviewText(reply);
+                if (reply != null)
+                    messageInput.ActivateInputField();
+            }).AddTo(this);
+            ViewModel.Editing.CombineLatest(ViewModel.Replying, (edit, reply) => edit != null || reply != null)
+                .Subscribe(active =>
+                {
+                    if (cancelEditButton != null)
+                        cancelEditButton.gameObject.SetActive(active);
+                }).AddTo(this);
             ViewModel.Editing.Subscribe(editing =>
             {
                 sendButton.SetText(editing == null ? "Send" : "Save");
-                if (cancelEditButton != null)
-                    cancelEditButton.gameObject.SetActive(editing != null);
                 if (editing != null)
                     messageInput.ActivateInputField();
             }).AddTo(this);
@@ -109,38 +127,47 @@ namespace Frameworks.Scripts.Core.Chat
 
         private void Render()
         {
-            SetEmpty(emptyLabel, ViewModel.Messages.Items.CurrentValue.Count == 0);
-            list.Present(rowPrefab, ViewModel.Messages, (row, message) =>
+            var messages = ViewModel.Messages;
+            var items = messages.Items.CurrentValue;
+            SetEmpty(emptyLabel, items.Count == 0);
+            list.Present(messages, messages.Version, rowPrefab, items.Count, (instance, index) =>
             {
+                if (index >= items.Count)
+                    return;
+                var row = instance.GetComponent<ChatMessageRow>();
+                var message = items[index];
                 row.BeginBind();
                 row.transform.localScale = FlippedRow;
+                // Newest first, so the next index is the message immediately above this one.
+                var day = DateTimeOffset.FromUnixTimeMilliseconds(message.SentAt).LocalDateTime.Date;
+                var startsDay = index + 1 == items.Count ||
+                    DateTimeOffset.FromUnixTimeMilliseconds(items[index + 1].SentAt).LocalDateTime.Date != day;
+                row.SetDateDivider(startsDay ? day : null);
                 var mine = ChatRoomPageViewModel.IsMine(message);
                 var sender = mine ? "You"
                     : string.IsNullOrEmpty(message.SenderName) ? (message.Type == "system" ? "System" : "Player")
                     : message.SenderName;
                 var time = ChatsPageViewModel.FormatTime(message.SentAt);
                 var edited = message.EditedAt != null && !message.Deleted ? " · edited" : string.Empty;
-                var title = $"<b>{UIUtil.EscapeRichText(sender)}</b>  <size=80%><alpha=#88>{time}{edited}</size>";
+                var title = $"<b>{UIUtil.EscapeRichText(sender)}</b>  <size=75%><color=#A5A9B2>{time}{edited}</color></size>";
                 var body = message.Deleted ? "<i><alpha=#88>Message deleted</i>" : UIUtil.EscapeRichText(message.Content);
                 row.SetContent(sender, title, body);
+                row.SetReplyPreview(message.Deleted || string.IsNullOrEmpty(message.ReplyToMsgId)
+                    ? null : ViewModel.ReplyPreview(message.ReplyToMsgId));
+                row.SetReactions(message.Deleted ? null : ViewModel.ReactionsFor(message.Id),
+                    ViewModel.CanSend ? (emoji, add) => ViewModel.ChangeReactionAsync(message.Id, emoji, add).Forget() : null);
                 row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
 
                 if (!string.IsNullOrEmpty(message.SenderId) && !mine)
                     row.OnAvatarClick(() => ViewModel.OpenProfile(message.SenderId));
                 var canChange = mine && !message.Deleted && ViewModel.CanSend;
-                if (row.EditButton != null)
-                {
-                    row.EditButton.gameObject.SetActive(canChange);
-                    row.EditButton.onClick.AddListener(() => ViewModel.BeginEdit(message));
-                }
-                if (row.DeleteButton != null)
-                {
-                    row.DeleteButton.gameObject.SetActive(canChange);
-                    // A reused row may still show the confirmation text of the item it showed before.
-                    row.DeleteButton.SetText("Delete");
-                    UIUtil.OnConfirmedClick(row.DeleteButton, () => ViewModel.DeleteAsync(message).Forget(), row,
-                        "Tap again");
-                }
+                row.SetSender(mine, message.Deleted ? null : message.Content,
+                    !mine && !string.IsNullOrEmpty(message.SenderId) ? () => ViewModel.OpenProfile(message.SenderId) : null,
+                    !message.Deleted && ViewModel.CanSend ? () => ViewModel.BeginReply(message) : null,
+                    canChange ? () => ViewModel.BeginEdit(message) : null,
+                    canChange ? () => ViewModel.DeleteAsync(message).Forget() : null,
+                    !mine && !message.Deleted && message.Type == "user" && !string.IsNullOrEmpty(message.SenderId)
+                        ? () => _reportDialog.Open(message) : null);
             });
         }
     }

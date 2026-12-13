@@ -49,7 +49,7 @@ namespace Frameworks.Scripts.Core.Home
             logoutButton.OnClickAsObservable().Subscribe(_ =>
             {
                 logoutButton.interactable = false;
-                ViewModel.LogoutAsync().Forget();
+                ViewModel.Logout();
             }).AddTo(this);
         }
     }

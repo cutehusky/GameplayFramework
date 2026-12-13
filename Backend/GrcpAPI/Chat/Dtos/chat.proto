@@ -27,10 +27,16 @@ service Chat {
   rpc ListMessages (ListMessagesRequest) returns (MessageList);
   // Wait for ready, then fetch history. Heartbeats carry the current high-water sequence.
   rpc ListenRoom (RoomIdRequest) returns (stream RoomEvent);
+  rpc GetMessages (GetMessagesRequest) returns (MessageList);
+  rpc GetReactions (GetMessagesRequest) returns (ReactionList);
+  rpc AddReaction (ReactionRequest) returns (google.protobuf.Empty);
+  rpc RemoveReaction (ReactionRequest) returns (google.protobuf.Empty);
   // POST /chat/rooms/{room_id}/messages. FAILED_PRECONDITION when the room is closed.
   rpc SendMessage (SendMessageRequest) returns (SendMessageReply);
   // PATCH /chat/rooms/{room_id}/messages/{message_id}. The sender only.
   rpc EditMessage (EditMessageRequest) returns (EditMessageReply);
+  // POST /chat/rooms/{room_id}/messages/{message_id}/reports.
+  rpc ReportMessage (ReportMessageRequest) returns (google.protobuf.Empty);
   // DELETE /chat/rooms/{room_id}/messages/{message_id}. The sender only; the message stays as deleted.
   rpc DeleteMessage (MessageIdRequest) returns (google.protobuf.Empty);
 }
@@ -101,6 +107,11 @@ message ListMessagesRequest {
   bool forward = 5;
 }
 
+message GetMessagesRequest {
+  string room_id = 1;
+  repeated string message_ids = 2;
+}
+
 message MessageList {
   repeated MessageInfo messages = 1;
   // Pass as cursor with the same direction. Empty when there are no more messages.
@@ -124,6 +135,29 @@ message MessageInfo {
   int32 seq_id = 11;
   // Unix microseconds used to order edits within the same millisecond.
   int64 edit_version = 12;
+  optional string reply_to_msg_id = 13;
+  int64 mutation_seq_id = 14;
+}
+
+message ReactionRequest {
+  string room_id = 1;
+  string message_id = 2;
+  string reaction = 3;
+}
+
+message ReactionList {
+  repeated ReactionGroup items = 1;
+}
+
+message ReactionGroup {
+  string message_id = 1;
+  repeated PlayerReaction reactions = 2;
+}
+
+message PlayerReaction {
+  string player_id = 1;
+  string reaction = 2;
+  int64 timestamp = 3;
 }
 
 message RoomEvent {
@@ -134,6 +168,12 @@ message RoomEvent {
   // Present for membership events.
   string player_id = 4;
   string group_id = 5;
+  // reaction_set and reaction_unset invalidate this message's reactions.
+  string message_id = 6;
+  optional int64 reaction_seq_id = 7;
+  // High-water mark on ready and heartbeat.
+  optional int64 last_reaction_mutation_seq_id = 8;
+  optional int64 last_message_mutation_seq_id = 9;
 }
 
 message SendMessageRequest {
@@ -142,6 +182,7 @@ message SendMessageRequest {
   string content = 2;
   // text (default).
   string content_type = 3;
+  optional string reply_to_msg_id = 4;
 }
 
 message SendMessageReply {
@@ -149,6 +190,7 @@ message SendMessageReply {
   string id = 1;
   int64 sent_at = 8;
   int32 seq_id = 11;
+  optional string reply_to_msg_id = 13;
 }
 
 message EditMessageRequest {
@@ -162,6 +204,13 @@ message EditMessageReply {
   string id = 1;
   // Unix milliseconds. Retains the field number used by MessageInfo.
   int64 edited_at = 9;
+  int64 mutation_seq_id = 14;
+}
+
+message ReportMessageRequest {
+  string room_id = 1;
+  string message_id = 2;
+  string reason = 3;
 }
 
 message MessageIdRequest {

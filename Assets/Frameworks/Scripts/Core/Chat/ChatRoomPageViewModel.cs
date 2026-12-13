@@ -17,6 +17,19 @@ namespace Frameworks.Scripts.Core.Chat
     public class ChatRoomPageViewModel : BackendPageViewModel
     {
         private readonly ReactiveProperty<ChatRoomInfo> _room = new(null);
+        private readonly ReactiveProperty<ChatMessageInfo> _replying = new(null);
+        private readonly Dictionary<string, ChatMessageInfo> _previews = new();
+        private readonly HashSet<string> _loadingPreviews = new();
+        private readonly Dictionary<string, PlayerReaction[]> _reactions = new();
+        private readonly HashSet<string> _reactionQueue = new();
+        private bool _fetchingReactions;
+        private long _lastReactionMutationSeqId;
+        private long _lastMessageMutationSeqId;
+        private long _highestMessageMutationSeqId;
+        private readonly Subject<Unit> _previewUpdates = new();
+        public Observable<Unit> PreviewUpdates => _previewUpdates;
+        public ReadOnlyReactiveProperty<ChatMessageInfo> Replying => _replying;
+
         private readonly ReactiveProperty<ChatMessageInfo> _editing = new(null);
         private readonly ReactiveProperty<bool> _isSending = new(false);
         private readonly PagedList<ChatMessageInfo> _messages;
@@ -47,6 +60,9 @@ namespace Frameworks.Scripts.Core.Chat
             _messages = new PagedList<ChatMessageInfo>((cursor, token) =>
                 ChatApi.ListMessagesAsync(_roomId, cursor, cancellationToken: token), MergeChatMessages);
             Disposables.Add(_room);
+            Disposables.Add(_replying);
+            Disposables.Add(_previewUpdates);
+            _messages.Items.Subscribe(IndexMessages).AddTo(Disposables);
             Disposables.Add(_editing);
             Disposables.Add(_isSending);
             Disposables.Add(Draft);
@@ -60,6 +76,14 @@ namespace Frameworks.Scripts.Core.Chat
                 return;
             _roomStream?.Cancel();
             _roomId = roomId;
+            _lastReactionMutationSeqId = 0;
+            _lastMessageMutationSeqId = _highestMessageMutationSeqId = 0;
+            _previews.Clear();
+            _loadingPreviews.Clear();
+            _reactions.Clear();
+            _reactionQueue.Clear();
+            _fetchingReactions = false;
+            _replying.Value = null;
             _room.Value = null;
             _editing.Value = null;
             _isSending.Value = false;
@@ -133,6 +157,8 @@ namespace Frameworks.Scripts.Core.Chat
                 {
                     if (!token.IsCancellationRequested)
                     {
+                        Debug.LogWarning($"Chat stream failed: {exception.RequestMethod} {exception.RequestUrl} " +
+                                         $"returned HTTP {exception.StatusCode} ({exception.Message})");
                         _room.Value = null;
                         _messages.Clear();
                         CancelEdit();
@@ -157,17 +183,72 @@ namespace Frameworks.Scripts.Core.Chat
             if (token.IsCancellationRequested || update == null)
                 return;
             _highestSeqId = Math.Max(_highestSeqId, update.LastSeqId);
+            if (update.LastMessageMutationSeqId is { } mutation)
+                _highestMessageMutationSeqId = Math.Max(_highestMessageMutationSeqId, mutation);
             if (update.Kind == "ready")
             {
                 _ready = true;
-                RefreshAsync().Forget();
+                if (!_historyLoaded)
+                {
+                    // The first snapshot already includes mutations committed before the subscription.
+                    _lastMessageMutationSeqId = _highestMessageMutationSeqId;
+                    _lastReactionMutationSeqId = update.LastReactionMutationSeqId ?? 0;
+                    RefreshAsync().Forget();
+                    return;
+                }
+                if (update.LastMessageMutationSeqId == null || update.LastReactionMutationSeqId == null)
+                {
+                    // A server from before mutation tracking requires a fresh snapshot.
+                    _reactions.Clear();
+                    RefreshAsync().Forget();
+                    return;
+                }
+            }
+            if (update.LastReactionMutationSeqId is { } latest && latest > _lastReactionMutationSeqId)
+            {
+                _lastReactionMutationSeqId = latest;
+                RefreshLoadedReactions();
+            }
+            else if (update.Kind == "heartbeat")
+            {
+                // A failed lookup leaves no cache entry. Retry those IDs even with an unchanged sequence.
+                foreach (var item in _messages.Items.CurrentValue)
+                    if (!item.Deleted && _reactions.TryAdd(item.Id, null))
+                        QueueReactions(item.Id);
+            }
+            if (update.Kind is "reaction_set" or "reaction_unset")
+            {
+                if (update.ReactionSeqId is { } seq)
+                {
+                    if (seq <= _lastReactionMutationSeqId)
+                        return;
+                    var missed = seq > _lastReactionMutationSeqId + 1;
+                    _lastReactionMutationSeqId = seq;
+                    if (missed)
+                    {
+                        RefreshLoadedReactions();
+                        return;
+                    }
+                }
+                if (update.MessageId != null && _messages.Items.CurrentValue.Any(m => m.Id == update.MessageId && !m.Deleted))
+                {
+                    _reactions.TryAdd(update.MessageId, null);
+                    QueueReactions(update.MessageId);
+                }
+                else if (update.MessageId != null)
+                    _reactions.Remove(update.MessageId);
                 return;
             }
             if (update.Message is { } message)
+            {
                 ApplyLiveMessage(message);
+                _highestMessageMutationSeqId = Math.Max(_highestMessageMutationSeqId, message.MutationSeqId);
+                if (message.MutationSeqId == _lastMessageMutationSeqId + 1)
+                    _lastMessageMutationSeqId = message.MutationSeqId;
+            }
 
-            // A heartbeat can reveal a missed message even when no subsequent message event arrives.
-            if (update.Kind == "heartbeat" && _historyLoaded && _contiguousSeqId < _highestSeqId)
+            if (_historyLoaded && (_lastMessageMutationSeqId < _highestMessageMutationSeqId ||
+                                   _contiguousSeqId < _highestSeqId))
                 SynchronizeAsync(_roomId, token).Forget();
         }
 
@@ -194,6 +275,8 @@ namespace Frameworks.Scripts.Core.Chat
                     try
                     {
                         var room = await ChatApi.GetRoomAsync(roomId, token);
+                        token.ThrowIfCancellationRequested();
+                        _previews.Clear();
                         await _messages.ReloadAsync(token);
                         if (token.IsCancellationRequested)
                             return;
@@ -220,6 +303,15 @@ namespace Frameworks.Scripts.Core.Chat
                     }
                 }
 
+                if (_historyLoaded && _lastMessageMutationSeqId < _highestMessageMutationSeqId &&
+                    !_messages.IsLoadingMore.CurrentValue)
+                {
+                    var through = _highestMessageMutationSeqId;
+                    await RefreshMessageMutationsAsync(roomId, token);
+                    token.ThrowIfCancellationRequested();
+                    _lastMessageMutationSeqId = Math.Max(_lastMessageMutationSeqId, through);
+                }
+
                 if (_historyLoaded && _contiguousSeqId < _highestSeqId)
                 {
                     var page = await ChatApi.CatchUpMessagesAsync(roomId, _contiguousSeqId, token);
@@ -235,8 +327,200 @@ namespace Frameworks.Scripts.Core.Chat
             finally { if (!token.IsCancellationRequested) _syncing = false; }
         }
 
+        // Reconcile loaded pages and quoted originals without resetting the history cursor or reactions.
+        private async UniTask RefreshMessageMutationsAsync(string roomId, CancellationToken token)
+        {
+            var items = _messages.Items.CurrentValue;
+            var loaded = new HashSet<string>(items.Select(m => m.Id));
+            var ids = new HashSet<string>(loaded);
+            foreach (var item in items)
+                if (!item.Deleted && !string.IsNullOrEmpty(item.ReplyToMsgId))
+                    ids.Add(item.ReplyToMsgId);
+
+            var pending = ids.ToList();
+            var changes = new List<ChatMessageInfo>();
+            for (var i = 0; i < pending.Count; i += 100)
+            {
+                var batch = pending.GetRange(i, Math.Min(100, pending.Count - i)).ToArray();
+                var results = await ChatApi.GetMessagesAsync(roomId, batch, token);
+                token.ThrowIfCancellationRequested();
+                foreach (var message in results)
+                {
+                    var latest = _previews.TryGetValue(message.Id, out var prior) && prior != null
+                        ? NewerMessage(prior, message) : message;
+                    _previews[message.Id] = latest;
+                    if (loaded.Contains(message.Id))
+                        changes.Add(latest);
+                    if (_replying.Value?.Id == message.Id)
+                        _replying.Value = latest.Deleted ? null : latest;
+                    if (latest.Deleted && _editing.Value?.Id == message.Id)
+                        CancelEdit();
+                }
+            }
+            _messages.MergeItems(changes);
+            _previewUpdates.OnNext(Unit.Default);
+        }
+
+        // Keep lookup results separate from paged history and its sequence cursor.
+        private void IndexMessages(IReadOnlyList<ChatMessageInfo> items)
+        {
+            if (_roomStream == null || _roomStream.IsCancellationRequested)
+                return;
+            foreach (var item in items)
+            {
+                _previews[item.Id] = item;
+                if (item.Deleted)
+                    _reactions.Remove(item.Id);
+                else if (_reactions.TryAdd(item.Id, null))
+                    QueueReactions(item.Id);
+            }
+
+            var missing = new List<string>();
+            foreach (var item in items)
+            {
+                var id = item.ReplyToMsgId;
+                if (!item.Deleted && !string.IsNullOrEmpty(id) && !_previews.ContainsKey(id) && _loadingPreviews.Add(id))
+                    missing.Add(id);
+            }
+            for (var i = 0; i < missing.Count; i += 100)
+                LoadPreviewsAsync(missing.GetRange(i, Math.Min(100, missing.Count - i)).ToArray(), _roomStream.Token).Forget();
+        }
+
+        public PlayerReaction[] ReactionsFor(string id) =>
+            _reactions.TryGetValue(id, out var entries) ? entries : null;
+
+        public static bool IsMyReaction(PlayerReaction entry) =>
+            entry.PlayerId == AuthService.Instance.PlayerSession?.PlayerId;
+
+        public async UniTask ChangeReactionAsync(string id, string reaction, bool add)
+        {
+            if (!CanSend || ReactionsFor(id) == null || _roomStream is not { } stream)
+                return;
+            var token = stream.Token;
+            try
+            {
+                if (add)
+                    await ChatApi.AddReactionAsync(_roomId, id, reaction, token);
+                else
+                    await ChatApi.RemoveReactionAsync(_roomId, id, reaction, token);
+                if (!token.IsCancellationRequested)
+                    QueueReactions(id);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception e) { ShowError(FriendApi.DescribeError(e)); }
+        }
+
+        private void RefreshLoadedReactions()
+        {
+            // Drop old pages too, so loading them again cannot reuse stale counts.
+            _reactions.Clear();
+            _reactionQueue.Clear();
+            foreach (var item in _messages.Items.CurrentValue)
+                if (!item.Deleted && _reactions.TryAdd(item.Id, null))
+                    QueueReactions(item.Id);
+        }
+
+        private void QueueReactions(string id)
+        {
+            if (_roomStream == null || _roomStream.IsCancellationRequested)
+                return;
+            _reactionQueue.Add(id);
+            if (!_fetchingReactions)
+                FetchReactionsAsync(_roomStream.Token).Forget();
+        }
+
+        private async UniTask FetchReactionsAsync(CancellationToken token)
+        {
+            _fetchingReactions = true;
+            try
+            {
+                while (_reactionQueue.Count > 0)
+                {
+                    // Coalesce page loads and bursts of events. A change during the request queues a fresh read.
+                    await UniTask.NextFrame(cancellationToken: token);
+                    var ids = _reactionQueue.Take(100).ToArray();
+                    _reactionQueue.ExceptWith(ids);
+                    MessageReactions[] groups;
+                    try
+                    {
+                        groups = await ChatApi.GetReactionsAsync(_roomId, ids, token);
+                    }
+                    catch (Exception e) when (!token.IsCancellationRequested)
+                    {
+                        Debug.LogWarning($"Reaction lookup failed: {e.Message}");
+                        foreach (var id in ids)
+                            if (!_reactionQueue.Contains(id))
+                                _reactions.Remove(id);
+                        continue;
+                    }
+                    if (token.IsCancellationRequested)
+                        return;
+                    foreach (var group in groups)
+                        if (_reactions.ContainsKey(group.MessageId) && !_reactionQueue.Contains(group.MessageId))
+                            _reactions[group.MessageId] = group.Reactions;
+                    _previewUpdates.OnNext(Unit.Default);
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            finally
+            {
+                if (!token.IsCancellationRequested)
+                    _fetchingReactions = false;
+            }
+        }
+
+        private async UniTask LoadPreviewsAsync(string[] ids, CancellationToken token)
+        {
+            try
+            {
+                var results = await ChatApi.GetMessagesAsync(_roomId, ids, token);
+                if (token.IsCancellationRequested)
+                    return;
+                foreach (var item in results)
+                    _previews.TryAdd(item.Id, item);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception e) { Debug.LogWarning($"Chat reply lookup failed: {e.Message}"); }
+            if (token.IsCancellationRequested)
+                return;
+            foreach (var id in ids)
+            {
+                _loadingPreviews.Remove(id);
+                _previews.TryAdd(id, null); // Missing or failed. Retry on refresh.
+            }
+            _previewUpdates.OnNext(Unit.Default);
+        }
+
+        public string ReplyPreview(string id)
+        {
+            if (!_previews.TryGetValue(id, out var original))
+                return "Loading original message…";
+            if (original == null)
+                return "Original message unavailable";
+            if (original.Deleted)
+                return "Original message deleted";
+            return PreviewText(original);
+        }
+
+        public static string PreviewText(ChatMessageInfo message)
+        {
+            var sender = IsMine(message) ? "You" : message.SenderName ?? (message.Type == "system" ? "System" : "Player");
+            var text = (message.Content ?? "").Replace('\n', ' ').Replace('\r', ' ');
+            return $"{sender}: {text}";
+        }
+
         private void ApplyLiveMessage(ChatMessageInfo message)
         {
+            if (_previews.ContainsKey(message.Id) || _loadingPreviews.Contains(message.Id))
+            {
+                _previews[message.Id] = _previews.TryGetValue(message.Id, out var old) && old != null
+                    ? NewerMessage(old, message) : message;
+                _previewUpdates.OnNext(Unit.Default);
+            }
+            if (_replying.Value?.Id == message.Id)
+                _replying.Value = message.Deleted ? null : NewerMessage(_replying.Value, message);
+            if (message.Deleted && _editing.Value?.Id == message.Id)
+                CancelEdit();
             _highestSeqId = Math.Max(_highestSeqId, message.SeqId);
             if (!_historyLoaded || _readingSnapshot || _messages.IsLoadingMore.CurrentValue)
             {
@@ -288,6 +572,7 @@ namespace Frameworks.Scripts.Core.Chat
         private static ChatMessageInfo NewerMessage(ChatMessageInfo current, ChatMessageInfo incoming)
         {
             if (current.Deleted != incoming.Deleted ? current.Deleted
+                : current.MutationSeqId != incoming.MutationSeqId ? current.MutationSeqId > incoming.MutationSeqId
                 : (current.EditedAt ?? 0) != (incoming.EditedAt ?? 0) ? (current.EditedAt ?? 0) > (incoming.EditedAt ?? 0)
                 : current.EditVersion > incoming.EditVersion)
                 return current;
@@ -319,12 +604,15 @@ namespace Frameworks.Scripts.Core.Chat
                     if (token.IsCancellationRequested)
                         return;
                     var current = _messages.Items.CurrentValue.FirstOrDefault(m => m.Id == updated.Id);
-                    if (current != null && !current.Deleted && (current.EditedAt ?? 0) < updated.EditedAt)
+                    if (current != null && !current.Deleted && (updated.MutationSeqId > 0
+                            ? current.MutationSeqId < updated.MutationSeqId
+                            : (current.EditedAt ?? 0) < updated.EditedAt))
                     {
                         _messages.Replace(m => m.Id == updated.Id, new ChatMessageInfo
                         {
                             Id = current.Id, RoomId = current.RoomId, Type = current.Type,
-                            SeqId = current.SeqId, EditVersion = current.EditVersion,
+                            SeqId = current.SeqId, MutationSeqId = updated.MutationSeqId,
+                            ReplyToMsgId = current.ReplyToMsgId, EditVersion = current.EditVersion,
                             ContentType = current.ContentType, Content = text, SenderId = current.SenderId,
                             SenderName = current.SenderName, SentAt = current.SentAt, EditedAt = updated.EditedAt,
                         });
@@ -334,7 +622,7 @@ namespace Frameworks.Scripts.Core.Chat
                 else
                 {
                     var sender = AuthService.Instance.PlayerSession;
-                    var sent = await ChatApi.SendMessageAsync(roomId, text, token);
+                    var sent = await ChatApi.SendMessageAsync(roomId, text, token, _replying.Value?.Id);
                     if (token.IsCancellationRequested)
                         return;
                     ApplyLiveMessage(new ChatMessageInfo
@@ -342,6 +630,7 @@ namespace Frameworks.Scripts.Core.Chat
                         Id = sent.Id,
                         RoomId = roomId,
                         SeqId = sent.SeqId,
+                        ReplyToMsgId = sent.ReplyToMsgId,
                         Type = "user",
                         ContentType = "text",
                         Content = text,
@@ -350,6 +639,7 @@ namespace Frameworks.Scripts.Core.Chat
                         SentAt = sent.SentAt,
                     });
                 }
+                _replying.Value = null;
                 Draft.Value = string.Empty;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -367,21 +657,34 @@ namespace Frameworks.Scripts.Core.Chat
             }
         }
 
+        public void BeginReply(ChatMessageInfo message)
+        {
+            if (!CanSend || message.Deleted || _isSending.Value)
+                return;
+            CancelEdit();
+            _replying.Value = message;
+        }
+
         public void BeginEdit(ChatMessageInfo message)
         {
-            if (!IsMine(message) || message.Deleted)
+            if (!IsMine(message) || message.Deleted || _isSending.Value)
                 return;
+            _replying.Value = null;
             _editing.Value = message;
             Draft.Value = message.Content ?? string.Empty;
         }
 
         public void CancelEdit()
         {
+            _replying.Value = null;
             if (_editing.Value == null)
                 return;
             _editing.Value = null;
             Draft.Value = string.Empty;
         }
+
+        public UniTask<bool> ReportMessageAsync(ChatMessageInfo message, string reason) =>
+            RunAsync(token => ChatApi.ReportMessageAsync(message.RoomId, message.Id, reason.Trim(), token));
 
         public async UniTask DeleteAsync(ChatMessageInfo message)
         {
@@ -391,12 +694,15 @@ namespace Frameworks.Scripts.Core.Chat
             var token = stream.Token;
             if (!await RunAsync(_ => ChatApi.DeleteMessageAsync(roomId, message.Id, token)) || token.IsCancellationRequested)
                 return;
+            if (_replying.Value?.Id == message.Id)
+                _replying.Value = null;
             if (_editing.Value?.Id == message.Id)
                 CancelEdit();
             _messages.Replace(m => m.Id == message.Id, new ChatMessageInfo
             {
                 Id = message.Id, RoomId = message.RoomId, Type = message.Type, ContentType = message.ContentType,
-                SeqId = message.SeqId, EditVersion = message.EditVersion,
+                SeqId = message.SeqId, MutationSeqId = message.MutationSeqId,
+                ReplyToMsgId = message.ReplyToMsgId, EditVersion = message.EditVersion,
                 SenderId = message.SenderId, SenderName = message.SenderName, SentAt = message.SentAt,
                 EditedAt = message.EditedAt, Deleted = true,
             });

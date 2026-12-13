@@ -40,7 +40,7 @@ namespace Frameworks.Scripts.Core.Auth.Services
         public PlayerSession PlayerSession { get; private set; }
         public BackendApiClient ApiClient { get; private set; }
 
-        public AuthService() : this("http://localhost:7778/", "http://localhost:9999/")
+        public AuthService() : this("http://localhost:17778/", "http://localhost:9999/")
         {
         }
 

@@ -94,9 +94,15 @@ public static class GameplayHostSetup
         services.AddScoped<GroupService>();
         services.TryAddSingleton<IChatPolicy, DefaultChatPolicy>();
         services.AddSingleton<ChatRoomMembershipCache>();
+        services.AddScoped<ChatRoomCounterCache>();
         services.AddSingleton(sp => new ChatRecentMessageCache(sp.GetRequiredService<IDatabase>(),
             sp.GetRequiredService<ILogger<ChatRecentMessageCache>>(),
             configuration.GetValue("Chat:RecentMessageLimit", Paging.MaxLimit)));
+        var reactionOptions = configuration.GetSection("Chat:ReactionCache").Get<ChatReactionCacheOptions>()
+            ?? new ChatReactionCacheOptions();
+        reactionOptions.Validate();
+        services.AddSingleton(reactionOptions);
+        services.AddSingleton<ChatReactionCache>();
         services.AddScoped<ChatService>();
         return builder;
     }

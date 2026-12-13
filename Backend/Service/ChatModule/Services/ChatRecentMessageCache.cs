@@ -8,233 +8,259 @@ namespace Service.ChatModule.Services;
 
 public sealed class ChatRecentMessageCache(IDatabase redis, ILogger<ChatRecentMessageCache> logger, int limit)
 {
-    private const string Pending = "pending";
-    private const int RecentTtlSeconds = 600;
-    private static readonly TimeSpan PendingTtl = TimeSpan.FromMinutes(1);
+    private const int TtlSeconds = 600;
     private static readonly JsonSerializerOptions CacheJson = new(JsonSerializerDefaults.Web);
     private readonly int _limit = limit > 0 ? limit : throw new ArgumentOutOfRangeException(nameof(limit));
 
-    private const string PublishSnapshot = """
-        local function publishSnapshot(kind, payload, score)
-            local message = cjson.decode(payload)
-            if message.deletedAt and message.deletedAt ~= cjson.null then kind = 'deleted' end
-            local event = '{"kind":' .. cjson.encode(kind) .. ',"message":' .. payload
-                .. ',"lastSeqId":' .. score .. '}'
-            return redis.call('PUBLISH', KEYS[3], event)
+    // JSON numbers decoded by Lua lose precision above 2^53. Compare the original
+    // decimal digits so two consecutive bigint mutation sequences stay distinct.
+    private const string CompareMutation = """
+        local function newer(current, incoming)
+            local old = string.match(current, '"mutationSeqId":(%d+)')
+            return old and (#old > #incoming or (#old == #incoming and old > incoming))
         end
         """ + "\n";
 
-    private const string AddMessageScript = PublishSnapshot + """
-        local function addToCache()
-            local pending = redis.call('GET', KEYS[2])
-            local score = ARGV[1]
-            local cached = redis.call('ZRANGEBYSCORE', KEYS[1], score, score, 'LIMIT', 0, 1)[1]
-            local payload = cached or ARGV[2]
-            if not pending and ARGV[7] ~= 'system' then return payload end
+    // Keys: recent IDs, message payload, event channel, counters.
+    private const string Publish = ChatRoomCounterCache.Advance + CompareMutation + """
+        local score, id, payload, kind = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
+        local isNew = kind == 'new'
+        if isNew then
+            advanceCounter('lastMessageSeqId', score)
+        else
+            advanceCounter('lastMessageMutationSeqId', ARGV[8])
+        end
 
-            if not cached and pending and pending ~= ARGV[3] then
-                local update = cjson.decode(pending)
-                if update.id then
-                    payload = pending
-                else
-                    -- A send in progress across a rollout may still have an older patch-only marker.
-                    local message = cjson.decode(payload)
-                    message.content = update.content
-                    message.editedAt = update.editedAt
-                    message.deletedAt = update.deletedAt
-                    payload = cjson.encode(message)
+        local function write()
+            local current = redis.call('GET', KEYS[2])
+            if current then
+                local ok, old = pcall(cjson.decode, current)
+                local incoming = cjson.decode(payload)
+                if ok and type(old) == 'table' and old.id == id and old.roomId == incoming.roomId then
+                    local deleted = old.deletedAt and old.deletedAt ~= cjson.null
+                    local edited = old.editedAt and old.editedAt ~= cjson.null
+                    if isNew then
+                        if deleted or edited or newer(current, ARGV[8]) then payload = current end
+                        if deleted then kind = 'deleted' end
+                    elseif newer(current, ARGV[8]) or (deleted and old.deletedAt ~= incoming.deletedAt) then
+                        return false
+                    elseif kind == 'edited' and edited and old.editedAt > incoming.editedAt then
+                        return false
+                    end
                 end
             end
-            if not cached then redis.call('ZADD', KEYS[1], score, payload) end
-
-            local excess = redis.call('ZCARD', KEYS[1]) - tonumber(ARGV[4])
-            if excess > 0 then redis.call('ZREMRANGEBYRANK', KEYS[1], 0, excess - 1) end
-            redis.call('EXPIRE', KEYS[1], ARGV[5])
-            redis.call('DEL', KEYS[2])
-            return payload
-        end
-        redis.call('SET', KEYS[4], ARGV[8], 'EX', ARGV[5])
-        local ok, payload = pcall(addToCache)
-        if ARGV[6] ~= '' then redis.call('PUBLISH', KEYS[3], ARGV[6]) end
-        local delivered = publishSnapshot('new', ok and payload or ARGV[2], ARGV[1])
-        if not ok then return redis.error_reply(payload) end
-        return delivered
-        """;
-
-    private const string UpdateMessageScript = PublishSnapshot + """
-        local function updateCache()
-            local score = ARGV[1]
-            local cached = redis.call('ZRANGEBYSCORE', KEYS[1], score, score, 'LIMIT', 0, 1)[1]
-            local existing = cached or redis.call('GET', KEYS[2])
-            if not existing then return true end
-
-            local message = existing == ARGV[3] and {} or cjson.decode(existing)
-            local patch = cjson.decode(ARGV[2])
-            -- A repair can cache this exact database change before its live event is published.
-            if message.deletedAt and message.deletedAt ~= cjson.null then return message.deletedAt == patch.deletedAt end
-            if (not patch.deletedAt or patch.deletedAt == cjson.null) and message.editedAt and message.editedAt ~= cjson.null
-                and message.editedAt > patch.editedAt then return false end
-
-            if cached then
-                local updated = ARGV[2]
-                if updated ~= cached then
-                    redis.call('ZADD', KEYS[1], score, updated)
-                    redis.call('ZREM', KEYS[1], cached)
-                end
-            else
-                -- Hold a change to an in-flight send without adding it to the sorted set.
-                redis.call('SET', KEYS[2], ARGV[2], 'KEEPTTL')
+            redis.call('SET', KEYS[2], payload, 'EX', ARGV[6])
+            if isNew then
+                redis.call('ZADD', KEYS[1], score, id)
+                local excess = redis.call('ZCARD', KEYS[1]) - tonumber(ARGV[5])
+                if excess > 0 then redis.call('ZREMRANGEBYRANK', KEYS[1], 0, excess - 1) end
+                redis.call('EXPIRE', KEYS[1], ARGV[6])
             end
             return true
         end
-        -- An edit or delete can race a repair even when its message is currently absent.
-        redis.call('SET', KEYS[4], ARGV[4], 'EX', ARGV[5])
-        local ok, updated = pcall(updateCache)
-        if ok and not updated then return 0 end
-        local delivered = publishSnapshot('edited', ARGV[2], ARGV[1])
-        if not ok then return redis.error_reply(updated) end
+
+        local ok, changed = pcall(write)
+        if ok and not changed then return 0 end
+        if ARGV[7] ~= '' then redis.call('PUBLISH', KEYS[3], ARGV[7]) end
+        local event = '{"kind":' .. cjson.encode(kind) .. ',"message":' .. payload
+            .. ',"lastSeqId":' .. score .. '}'
+        local delivered = redis.call('PUBLISH', KEYS[3], event)
+        if not ok then return redis.error_reply(changed) end
         return delivered
         """;
 
-    private const string ReadRecentScript = """
-        local entries = redis.call('ZREVRANGE', KEYS[1], 0, tonumber(ARGV[1]) - 1)
-        return {redis.call('GET', KEYS[2]) or '', entries}
+    private const string ReadRecent = """
+        local head = redis.call('HGET', KEYS[2], 'lastMessageSeqId') or false
+        local ids = redis.call('ZREVRANGE', KEYS[1], 0, tonumber(ARGV[1]) - 1)
+        if #ids == 0 then return {head, ids, {}} end
+        local keys = {}
+        for i, id in ipairs(ids) do keys[i] = ARGV[2] .. id end
+        return {head, ids, redis.call('MGET', unpack(keys))}
         """;
 
-    // A bounded DB page can replace its sequence range while retaining older cached rows.
-    private const string RepairRecentScript = """
-        if (redis.call('GET', KEYS[2]) or '') ~= ARGV[1] then return 0 end
-
+    // Edits and soft deletions leave the sequence ordering unchanged.
+    private const string RepairIndex = """
+        if redis.call('HGET', KEYS[2], 'lastMessageSeqId') ~= ARGV[1] then return 0 end
+        local head = redis.call('ZREVRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+        if head[2] and tonumber(head[2]) > tonumber(ARGV[5] or '0') then return 0 end
         if ARGV[4] == 'complete' then
             redis.call('DEL', KEYS[1])
-        elseif #ARGV >= 7 then
+        elseif #ARGV > 4 then
             redis.call('ZREMRANGEBYSCORE', KEYS[1], ARGV[#ARGV - 1], '+inf')
         end
-        for i = 6, #ARGV, 2 do
-            redis.call('ZADD', KEYS[1], ARGV[i], ARGV[i + 1])
+        for i = 5, #ARGV, 2 do
+            redis.call('ZADD', KEYS[1], ARGV[i], ARGV[i+1])
         end
-
-        local excess = redis.call('ZCARD', KEYS[1]) - tonumber(ARGV[5])
+        local excess = redis.call('ZCARD', KEYS[1]) - tonumber(ARGV[3])
         if excess > 0 then redis.call('ZREMRANGEBYRANK', KEYS[1], 0, excess - 1) end
-        redis.call('EXPIRE', KEYS[1], ARGV[3])
-        redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3])
+        redis.call('EXPIRE', KEYS[1], ARGV[2])
         return 1
         """;
 
-    internal async Task PrepareSendAsync(Guid roomId, Guid messageId, CancellationToken token)
+    // Compare and replace each payload independently, including messages outside the ZSET.
+    private const string RepairPayloads = CompareMutation + """
+        for i, key in ipairs(KEYS) do
+            local current = redis.call('GET', key)
+            local version, payload = ARGV[2*i], ARGV[2*i+1]
+            if current ~= payload and (not current or not newer(current, version)) then
+                redis.call('SET', key, payload, 'EX', ARGV[1])
+            end
+        end
+        """;
+
+    internal Task AddAsync(Guid roomId, Message message, ChatRoomSignal? membershipEvent = null) =>
+        PublishAsync(roomId, message, "new", membershipEvent);
+
+    internal Task UpdateAsync(Guid roomId, Message message) =>
+        PublishAsync(roomId, message, message.DeletedAt == null ? "edited" : "deleted", null);
+
+    private async Task PublishAsync(Guid roomId, Message message, string kind, ChatRoomSignal? membershipEvent)
     {
         try
         {
-            await redis.StringSetAsync(PendingKey(RecentKey(roomId), messageId), Pending, PendingTtl)
-                .WaitAsync(token);
+            await redis.ScriptEvaluateAsync(Publish,
+                [RecentIds(roomId), Payload(roomId, message.Id), EventChannel(roomId), ChatRoomCounterCache.Key(roomId)],
+                [message.SeqId, message.Id.ToString("D"), SerializeMessage(roomId, message), kind, _limit,
+                    TtlSeconds, membershipEvent == null ? "" : JsonSerializer.Serialize(membershipEvent, CacheJson),
+                    message.MutationSeqId]);
         }
         catch (RedisException exception)
         {
-            logger.LogWarning(exception, "Could not prepare the recent-message cache for room {RoomId}", roomId);
+            logger.LogWarning(exception, "Could not update the message cache for room {RoomId}", roomId);
         }
-    }
-
-    internal Task AddAsync(Guid roomId, Message message) => AddAsync(roomId, message, null);
-
-    internal Task AddAsync(Guid roomId, Message message, ChatRoomSignal? membershipEvent) => RunAsync(roomId, message.Id, AddMessageScript,
-        [message.SeqId, SerializeMessage(roomId, message), Pending, _limit, RecentTtlSeconds,
-            membershipEvent is null ? string.Empty : JsonSerializer.Serialize(membershipEvent, CacheJson),
-            message.Type == MessageType.System ? "system" : "user", NewRevision()]);
-
-    internal Task UpdateAsync(Guid roomId, Message message) => RunAsync(roomId, message.Id, UpdateMessageScript,
-        [message.SeqId, SerializeMessage(roomId, message), Pending, NewRevision(), RecentTtlSeconds]);
-
-    internal async Task<int> GetLatestSequenceAsync(Guid roomId, CancellationToken token)
-    {
-        var latest = await redis.SortedSetRangeByRankWithScoresAsync(RecentKey(roomId), 0, 0, Order.Descending)
-            .WaitAsync(token);
-        return latest.Length == 0 ? 0 : (int)latest[0].Score;
     }
 
     internal static ChatRoomSignal? DecodeEvent(RedisValue payload) =>
         JsonSerializer.Deserialize<ChatRoomSignal>(payload.ToString(), CacheJson);
 
-    internal sealed record Snapshot(string Revision, List<Message> Messages);
+    internal sealed record Snapshot(long? LastMessageSeqId, Guid[] Ids, List<Message> Messages);
 
     internal async Task<Snapshot?> GetRecentAsync(Guid roomId, int count, CancellationToken token)
     {
-        var recent = RecentKey(roomId);
-        string? revision = null;
         try
         {
-            var result = await redis.ScriptEvaluateAsync(ReadRecentScript, [recent, RevisionKey(recent)], [count])
+            var result = await redis.ScriptEvaluateAsync(ReadRecent, [RecentIds(roomId), ChatRoomCounterCache.Key(roomId)],
+                    [count, PayloadPrefix(roomId)])
                 .WaitAsync(token);
             var snapshot = (RedisResult[])result!;
-            revision = snapshot[0].ToString();
+            long? head = long.TryParse(snapshot[0].ToString(), out var seq) ? seq : null;
             var entries = (RedisResult[])snapshot[1]!;
-            var messages = new List<Message>(entries.Length);
-            foreach (var entry in entries)
+            var values = (RedisValue[])snapshot[2]!;
+            var ids = new Guid[entries.Length];
+            for (var i = 0; i < entries.Length; i++)
+                if (!Guid.TryParse(entries[i].ToString(), out ids[i]))
+                    return new Snapshot(head, [], []);
+
+            var messages = new List<Message>(ids.Length);
+            for (var i = 0; i < ids.Length; i++)
             {
-                var message = JsonSerializer.Deserialize<ChatMessageSnapshot>(entry.ToString(), CacheJson);
-                if (message is null || message.RoomId != roomId || message.SeqId <= 0 ||
-                    (message.DeletedAt is null && message.Content is null))
-                    return new Snapshot(revision, []);
-                messages.Add(message.ToMessage());
+                // Preserve the index even when a missing payload makes the page unusable.
+                if (ReadMessage(roomId, ids[i], values[i]) is not { } message)
+                    return new Snapshot(head, ids, []);
+                messages.Add(message);
             }
-            return new Snapshot(revision, messages);
-        }
-        catch (Exception exception) when (exception is RedisException or JsonException or FormatException)
-        {
-            logger.LogWarning(exception, "Could not read the recent-message cache for room {RoomId}", roomId);
-            return revision is null ? null : new Snapshot(revision, []);
-        }
-    }
-
-    internal async Task RepairAsync(Guid roomId, Snapshot observed, IReadOnlyList<Message> messages,
-        bool complete, CancellationToken token)
-    {
-        var recent = RecentKey(roomId);
-        var arguments = new List<RedisValue>
-        {
-            observed.Revision, NewRevision(), RecentTtlSeconds, complete ? "complete" : "prefix", _limit,
-        };
-        foreach (var message in messages.Take(_limit))
-        {
-            arguments.Add(message.SeqId);
-            arguments.Add(SerializeMessage(roomId, message));
-        }
-
-        try
-        {
-            await redis.ScriptEvaluateAsync(RepairRecentScript, [recent, RevisionKey(recent)], arguments.ToArray())
-                .WaitAsync(token);
+            return new Snapshot(head, ids, messages);
         }
         catch (RedisException exception)
         {
-            logger.LogWarning(exception, "Could not repair the recent-message cache for room {RoomId}", roomId);
+            logger.LogWarning(exception, "Could not read recent messages for room {RoomId}", roomId);
+            return null;
+        }
+    }
+
+    internal async Task<List<Message>?> GetManyAsync(Guid roomId, Guid[] ids, CancellationToken token)
+    {
+        var keys = ids.Select(id => Payload(roomId, id)).ToArray();
+        try
+        {
+            var values = await redis.StringGetAsync(keys, CommandFlags.DemandMaster).WaitAsync(token);
+            var messages = new List<Message>(ids.Length);
+            for (var i = 0; i < ids.Length; i++)
+                if (ReadMessage(roomId, ids[i], values[i]) is { } message)
+                    messages.Add(message);
+            return messages;
+        }
+        catch (RedisException exception)
+        {
+            logger.LogWarning(exception, "Could not read messages for room {RoomId}", roomId);
+            return null;
+        }
+    }
+
+    private Message? ReadMessage(Guid roomId, Guid id, RedisValue value)
+    {
+        if (value.IsNull)
+            return null;
+        try
+        {
+            var item = JsonSerializer.Deserialize<ChatMessageSnapshot>(value.ToString(), CacheJson);
+            if (item == null || item.Id != id || item.RoomId != roomId || item.SeqId <= 0 ||
+                (item.DeletedAt == null) != (item.Content != null))
+                return null;
+            return item.ToMessage();
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException)
+        {
+            logger.LogWarning(ex, "Invalid cached message {MessageId}", id);
+            return null;
+        }
+    }
+
+    internal async Task RepairIndexAsync(Guid roomId, Snapshot observed, IReadOnlyList<Message> messages,
+        bool complete, CancellationToken token)
+    {
+        if (observed.LastMessageSeqId is not { } head ||
+            observed.Ids.SequenceEqual(messages.Take(_limit).Select(m => m.Id)))
+            return;
+
+        var args = new List<RedisValue> { head, TtlSeconds, _limit, complete ? "complete" : "prefix" };
+        foreach (var message in messages.Take(_limit))
+        {
+            args.Add(message.SeqId);
+            args.Add(message.Id.ToString("D"));
+        }
+        try
+        {
+            await redis.ScriptEvaluateAsync(RepairIndex, [RecentIds(roomId), ChatRoomCounterCache.Key(roomId)],
+                args.ToArray()).WaitAsync(token);
+        }
+        catch (RedisException exception)
+        {
+            logger.LogWarning(exception, "Could not repair recent message IDs for room {RoomId}", roomId);
+        }
+    }
+
+    internal async Task RepairPayloadsAsync(Guid roomId, IReadOnlyList<Message> messages, CancellationToken token)
+    {
+        if (messages.Count == 0)
+            return;
+        var keys = new RedisKey[messages.Count];
+        var args = new RedisValue[1 + 2 * messages.Count];
+        args[0] = TtlSeconds;
+        for (var i = 0; i < messages.Count; i++)
+        {
+            var message = messages[i];
+            keys[i] = Payload(roomId, message.Id);
+            args[2 * i + 1] = message.MutationSeqId;
+            args[2 * i + 2] = SerializeMessage(roomId, message);
+        }
+        try
+        {
+            await redis.ScriptEvaluateAsync(RepairPayloads, keys, args).WaitAsync(token);
+        }
+        catch (RedisException exception)
+        {
+            logger.LogWarning(exception, "Could not repair message payloads for room {RoomId}", roomId);
         }
     }
 
     private static string SerializeMessage(Guid roomId, Message message) =>
         JsonSerializer.Serialize(ChatMessageSnapshot.From(roomId, message), CacheJson);
 
-    private async Task RunAsync(Guid roomId, Guid messageId, string script, RedisValue[] arguments)
-    {
-        var recent = RecentKey(roomId);
-        try
-        {
-            await redis.ScriptEvaluateAsync(script,
-                [recent, PendingKey(recent, messageId), EventChannel(roomId), RevisionKey(recent)], arguments);
-        }
-        catch (RedisException exception)
-        {
-            logger.LogWarning(exception, "Could not update the recent-message cache for room {RoomId}", roomId);
-        }
-    }
-
-    private static string RecentKey(Guid roomId) => $"chat_service:room:{roomId:D}:recent_msg";
-
-    private static string NewRevision() => Guid.NewGuid().ToString("N");
-
-    private static RedisKey RevisionKey(string recent) => $"{{{recent}}}:revision";
-
-    internal static string EventChannel(Guid roomId) => $"{{{RecentKey(roomId)}}}:events";
-
-    // Hash the pending key with the full sorted-set key so both are in the same Redis Cluster slot.
-    private static RedisKey PendingKey(string recent, Guid messageId) => $"{{{recent}}}:pending:{messageId:D}";
+    // Preserve the event channel and cluster slot. The old JSON-member ZSET expires independently.
+    internal static string RoomTag(Guid roomId) => $"{{chat_service:room:{roomId:D}:recent_msg}}";
+    internal static string EventChannel(Guid roomId) => $"{RoomTag(roomId)}:events";
+    private static RedisKey RecentIds(Guid roomId) => $"{RoomTag(roomId)}:ids";
+    private static string PayloadPrefix(Guid roomId) => $"{RoomTag(roomId)}:messages:";
+    private static RedisKey Payload(Guid roomId, Guid id) => $"{PayloadPrefix(roomId)}{id:D}";
 }

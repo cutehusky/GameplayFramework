@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.UI;
 using Frameworks.Scripts.Utils;
@@ -16,9 +15,9 @@ namespace Frameworks.Scripts.Core.UI
         public override void OnInstanceInitialize()
         {
             Debug.Log("UIManager instance initialized.");
-            if (entryPage != null)
+            if (bootstrapPage != null)
             {
-                ShowPage(entryPage);
+                ShowPage(bootstrapPage);
             }
         }
 
@@ -30,7 +29,7 @@ namespace Frameworks.Scripts.Core.UI
         public readonly Stack<GameObject> PageStack = new ();
 
         [SerializeField] 
-        public GameObject entryPage; // Reference directly to the entry page prefab
+        public GameObject bootstrapPage; // Reference directly to the entry page prefab
         
         [Serializable]
         public struct Entry
@@ -41,7 +40,7 @@ namespace Frameworks.Scripts.Core.UI
         }
 
         [SerializeField] private List<Entry> pageRegistry = new();
-
+        private Dictionary<string, GameObject> _pageCache = new();
         
         [SerializeField] 
         public Canvas canvas;
@@ -155,54 +154,38 @@ namespace Frameworks.Scripts.Core.UI
             }
             return null;
         }
-
-        public async UniTask<GameObject> ShowPage(
-            string pageName,
-            bool replaceCurrent = false
-        )
-        {
-            foreach (var entry in pageRegistry.Where(entry => entry.key == pageName))
-            {
-                if (entry.prefab != null)
-                {
-                    return ShowPage(entry.prefab, replaceCurrent);
-                }
-                if (entry.address != null)
-                {
-                    return await ShowPage(entry.address, replaceCurrent);
-                }
-                throw new Exception($"Page entry for '{pageName}' has neither a prefab nor an addressable reference.");
-            }
-            throw new Exception($"Page not found in registry: {pageName}");
-        }
         
-        public async UniTask<GameObject> ShowPage(
-            AssetReferenceGameObject page,
-            bool replaceCurrent = false
-        )
+        public async UniTask LoadPageAssetReference()
         {
-            if (!page.RuntimeKeyIsValid()) 
-                throw new Exception($"Invalid page reference: {page}");
-
-            var currentPage = replaceCurrent ? GetTopPage() : null;
-            var handle = Addressables.InstantiateAsync(page, canvas.transform);
-            GameObject instance;
-            try
+            async UniTask LoadPage(string key, AssetReferenceGameObject address)
             {
-                instance = await handle.ToUniTask();
+                try
+                {
+                    var res = await Addressables.LoadAssetAsync<GameObject>(address).ToUniTask();
+                    _pageCache[key] = res;
+                }
+                catch (Exception e)
+                {
+                    Debug.LogError($"Failed to load page asset for entry '{key}': {e.Message}");
+                }
             }
-            catch
+            
+            var asyncTaskList = new List<UniTask>();
+            foreach (var entry in pageRegistry)
             {
-                if (handle.IsValid())
-                    Addressables.Release(handle);
-                throw;
+                if (entry.address != null && entry.address.RuntimeKeyIsValid())
+                {
+                    asyncTaskList.Add(LoadPage(entry.key, entry.address));
+                }
+                else if (entry.prefab != null)
+                {
+                    _pageCache[entry.key] = entry.prefab;
+                } else 
+                {
+                    Debug.LogWarning($"UIManager page registry entry '{entry.key}' has no prefab or addressable reference.");
+                }
             }
-
-            if (currentPage != null && GetTopPage() == currentPage)
-                PopPage();
-
-            PageStack.Push(instance);
-            return instance;
+            await UniTask.WhenAll(asyncTaskList);
         }
         
         // Shows the page prefab registered under the page type's name (e.g. "SocialPage") and returns its
@@ -210,8 +193,7 @@ namespace Frameworks.Scripts.Core.UI
         public TPage ShowPage<TPage>(bool replaceCurrent = false) where TPage : UIViewBase
         {
             var key = typeof(TPage).Name;
-            var prefab = pageRegistry.FirstOrDefault(entry => entry.key == key).prefab;
-            if (prefab == null)
+            if (!_pageCache.TryGetValue(key, out var prefab) )
                 throw new Exception($"No page prefab registered under '{key}' in the UIManager page registry.");
             var instance = ShowPage(prefab, replaceCurrent);
             if (!instance.TryGetComponent<TPage>(out var page))

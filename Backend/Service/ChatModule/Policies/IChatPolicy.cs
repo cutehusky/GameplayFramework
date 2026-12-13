@@ -1,4 +1,4 @@
-﻿using Service.ChatModule.Models;
+using Service.ChatModule.Models;
 
 namespace Service.ChatModule.Policies;
 
@@ -8,5 +8,7 @@ public interface IChatPolicy
     
     Task CheckSendMessageAsync(Guid userId, Guid chatRoomId, CancellationToken cancellationToken);
     
+    Task ValidateReactionAsync(Guid playerId, Guid roomId, string reaction);
+
     bool ValidateMessageContent(string content, MessageContentType contentType, out string? errorMessage);
 }

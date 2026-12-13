@@ -41,7 +41,7 @@ flowchart LR
 - [ ] Automatic allocation and release of dedicated Netcode servers
 - [ ] Version management for Addressables and hot-update DLL releases
 
-The Unity API client is configured for a local gameplay API at `http://localhost:7778/`.
+The Unity API client is configured for a local gameplay API at `http://localhost:17778/`.
 
 ## Run Docker matchmaking locally
 
@@ -76,16 +76,20 @@ Use **Unity 6000.3.19f1** and **Docker with Docker Compose**.
 
 2. Open the project in Unity, install the [Unity UI plugins](#unity-ui-plugins), and let Unity finish importing packages.
 3. Open [`BooststrapScene.unity`](Assets/Scenes/BooststrapScene.unity), enter Play Mode, and select **Start**. For a standalone build, use this scene as the startup scene in the active Build Profile. Replace the old `SampleScene.unity` entry if it still appears there.
-4. Sign up with email or sign in. For email confirmation, open the [local Mailpit inbox](http://localhost:8025), follow the confirmation link, and return to the game to sign in.
+4. Sign up with email or sign in. If you enabled email confirmation, open the [local Mailpit inbox](http://localhost:18025), follow the confirmation link, and return to the game to sign in.
 
 | Service | Default local address | Purpose |
 | --- | --- | --- |
 | GoTrue | `http://localhost:9999` | Authentication and session tokens |
-| Mailpit | `http://localhost:8025` | Captures local confirmation emails |
+| REST API | `http://localhost:17778` | Gameplay API used by Unity |
+| gRPC API | `http://localhost:17779` | Gameplay API over HTTP/2 |
+| Mailpit | `http://localhost:18025` | Captures local confirmation emails |
 | Nginx CDN | `http://localhost:8888` | Serves Addressables output from `ServerData/` |
 | PostgreSQL | `localhost:5432` | Authentication database |
 | Redis | `localhost:6379` | Available to backend services |
 | RustFS | API `localhost:9000`, console `localhost:9001` | Local object storage |
+
+If a host port is unavailable, set `REST_API_HOST_PORT`, `GRPC_API_HOST_PORT`, or `MAILPIT_HOST_PORT` in `.env`. If you change the REST port, update the Unity API URL to match.
 
 For desktop OAuth, enable Google or GitHub in [`compose.yaml`](compose.yaml) using the corresponding `GOTRUE_EXTERNAL_*_ENABLED`, `GOTRUE_EXTERNAL_*_CLIENT_ID`, and `GOTRUE_EXTERNAL_*_SECRET` environment variables. Register `http://localhost:9999/callback` with the provider. To use an OAuth-only login screen, set `GOTRUE_EXTERNAL_EMAIL_ENABLED=false` and enable at least one desktop OAuth provider.
 

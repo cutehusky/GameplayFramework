@@ -45,8 +45,14 @@ namespace Service.Migrations
                     b.Property<DateTime>("LastActivityAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<int>("LastSeqId")
-                        .HasColumnType("integer");
+                    b.Property<long>("LastMessageMutationSeqId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("LastMessageSeqId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("LastReactionMutationSeqId")
+                        .HasColumnType("bigint");
 
                     b.Property<Guid?>("PlayerId1")
                         .HasColumnType("uuid");
@@ -95,7 +101,13 @@ namespace Service.Migrations
                     b.Property<DateTime?>("EditedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<Guid?>("RoomId")
+                    b.Property<long>("MutationSeqId")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("ReplyToMessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RoomId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid?>("SenderId")
@@ -114,7 +126,7 @@ namespace Service.Migrations
 
                     b.HasIndex("SenderId");
 
-                    b.HasIndex("RoomId", "Id");
+                    b.HasIndex("RoomId", "ReplyToMessageId");
 
                     b.HasIndex("RoomId", "SeqId")
                         .IsUnique();
@@ -123,6 +135,72 @@ namespace Service.Migrations
                         {
                             t.HasCheckConstraint("CK_Message_Type", "(\"Type\" = 0 AND \"SenderId\" IS NOT NULL) OR (\"Type\" = 1 AND \"SenderId\" IS NULL)");
                         });
+                });
+
+            modelBuilder.Entity("Service.ChatModule.Models.MessageReaction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Emoji")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("MutationSeqId")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("PlayerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("Timestamp")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PlayerId");
+
+                    b.HasIndex("MessageId", "PlayerId", "Emoji")
+                        .IsUnique()
+                        .HasFilter("\"DeletedAt\" IS NULL");
+
+                    b.ToTable("MessageReaction");
+                });
+
+            modelBuilder.Entity("Service.ChatModule.Models.MessageReport", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<Guid>("ReporterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("Timestamp")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MessageId");
+
+                    b.HasIndex("ReporterId");
+
+                    b.ToTable("MessageReport");
                 });
 
             modelBuilder.Entity("Service.GameServerModule.Models.GameServer", b =>
@@ -661,15 +739,63 @@ namespace Service.Migrations
                     b.HasOne("Service.ChatModule.Models.ChatRoom", "Room")
                         .WithMany("Messages")
                         .HasForeignKey("RoomId")
-                        .OnDelete(DeleteBehavior.Cascade);
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
 
                     b.HasOne("Service.PlayerModule.Models.Player", "Sender")
                         .WithMany()
                         .HasForeignKey("SenderId");
 
+                    b.HasOne("Service.ChatModule.Models.Message", "ReplyToMessage")
+                        .WithMany()
+                        .HasForeignKey("RoomId", "ReplyToMessageId")
+                        .HasPrincipalKey("RoomId", "Id")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("FK_Messages_RoomReply");
+
+                    b.Navigation("ReplyToMessage");
+
                     b.Navigation("Room");
 
                     b.Navigation("Sender");
+                });
+
+            modelBuilder.Entity("Service.ChatModule.Models.MessageReaction", b =>
+                {
+                    b.HasOne("Service.ChatModule.Models.Message", "Message")
+                        .WithMany("Reactions")
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Service.PlayerModule.Models.Player", "Player")
+                        .WithMany()
+                        .HasForeignKey("PlayerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Message");
+
+                    b.Navigation("Player");
+                });
+
+            modelBuilder.Entity("Service.ChatModule.Models.MessageReport", b =>
+                {
+                    b.HasOne("Service.ChatModule.Models.Message", "Message")
+                        .WithMany()
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Service.PlayerModule.Models.Player", "Reporter")
+                        .WithMany()
+                        .HasForeignKey("ReporterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Message");
+
+                    b.Navigation("Reporter");
                 });
 
             modelBuilder.Entity("Service.GameServerModule.Models.GameServer", b =>
@@ -844,6 +970,11 @@ namespace Service.Migrations
             modelBuilder.Entity("Service.ChatModule.Models.ChatRoom", b =>
                 {
                     b.Navigation("Messages");
+                });
+
+            modelBuilder.Entity("Service.ChatModule.Models.Message", b =>
+                {
+                    b.Navigation("Reactions");
                 });
 
             modelBuilder.Entity("Service.MatchmakingModule.Models.Match", b =>

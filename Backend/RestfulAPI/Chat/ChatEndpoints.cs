@@ -72,6 +72,42 @@ internal static class ChatEndpoints
             return Results.Ok(room.ToView(playerId));
         });
 
+        chat.MapPost("/rooms/{roomId:guid}/messages/batch", async (ClaimsPrincipal principal, Guid roomId,
+            GetMessagesBody body, PlayerService players, ChatService service, CancellationToken token) =>
+        {
+            var playerId = await PlayerIdAsync(principal, players, token);
+            var messages = await service.GetMessagesAsync(playerId, roomId, body.MessageIds ?? [], token);
+            return Results.Ok(messages.Select(message => message.ToView()));
+        });
+
+        chat.MapPost("/rooms/{roomId:guid}/reactions/batch", async (ClaimsPrincipal principal, Guid roomId,
+            GetMessagesBody body, PlayerService players, ChatService service, CancellationToken token) =>
+        {
+            var playerId = await PlayerIdAsync(principal, players, token);
+            var groups = await service.GetReactionsAsync(playerId, roomId, body.MessageIds ?? [], token);
+            return Results.Ok(groups.Select(group => new
+            {
+                group.MessageId,
+                reactions = group.Reactions.Select(r => new { r.PlayerId, r.Reaction, timestamp = Timestamps.UnixMs(r.Timestamp) })
+            }));
+        });
+
+        chat.MapPost("/rooms/{roomId:guid}/messages/{messageId:guid}/reactions", async (ClaimsPrincipal principal,
+            Guid roomId, Guid messageId, ReactionBody body, PlayerService players, ChatService service, CancellationToken token) =>
+        {
+            await service.AddReactionAsync(await PlayerIdAsync(principal, players, token), roomId, messageId,
+                body.Reaction, token);
+            return Results.NoContent();
+        });
+
+        chat.MapDelete("/rooms/{roomId:guid}/messages/{messageId:guid}/reactions", async (ClaimsPrincipal principal,
+            Guid roomId, Guid messageId, string reaction, PlayerService players, ChatService service, CancellationToken token) =>
+        {
+            await service.RemoveReactionAsync(await PlayerIdAsync(principal, players, token), roomId, messageId,
+                reaction, token);
+            return Results.NoContent();
+        });
+
         // The cursor is a SeqId. Use forward=true for ascending catch-up.
         chat.MapGet("/rooms/{roomId:guid}/messages", async (ClaimsPrincipal principal, Guid roomId,
             string? cursor, int? limit, bool? forward, PlayerService players, ChatService service, CancellationToken token) =>
@@ -97,8 +133,12 @@ internal static class ChatEndpoints
                 var payload = JsonSerializer.Serialize(new
                 {
                     update.Kind,
+                    update.MessageId,
                     Message = update.Message?.ToView(update.SenderName),
                     update.LastSeqId,
+                    update.ReactionSeqId,
+                    update.LastReactionMutationSeqId,
+                    update.LastMessageMutationSeqId,
                     update.PlayerId,
                     update.GroupId,
                 }, EventJson);
@@ -113,9 +153,18 @@ internal static class ChatEndpoints
         {
             var contentType = ChatQuery.ParseContentType(body.ContentType);
             var playerId = await PlayerIdAsync(principal, players, token);
-            var sent = await service.SendMessageAsync(playerId, roomId, contentType, body.Content, token);
+            var sent = await service.SendMessageAsync(playerId, roomId, contentType, body.Content, body.ReplyToMsgId, token);
             return Results.Created($"/chat/rooms/{roomId:D}/messages/{sent.Id:D}",
-                new { id = sent.Id, sentAt = Timestamps.UnixMs(sent.Timestamp), seqId = sent.SeqId });
+                new { id = sent.Id, sentAt = Timestamps.UnixMs(sent.Timestamp), seqId = sent.SeqId, sent.ReplyToMsgId });
+        });
+
+        chat.MapPost("/rooms/{roomId:guid}/messages/{messageId:guid}/reports", async (ClaimsPrincipal principal,
+            Guid roomId, Guid messageId, ReportMessageBody body, ChatService service,
+            CancellationToken token) =>
+        {
+            await service.ReportMessageAsync(principal.FindFirstValue("sub")!, roomId, messageId,
+                body.Reason, token);
+            return Results.NoContent();
         });
 
         // The sender only.
@@ -126,7 +175,7 @@ internal static class ChatEndpoints
             var playerId = await PlayerIdAsync(principal, players, token);
             var edited = await service.EditMessageAsync(playerId, roomId, messageId, MessageContentType.Text,
                 body.Content, token);
-            return Results.Ok(new { id = edited.Id, editedAt = Timestamps.UnixMs(edited.EditedAt) });
+            return Results.Ok(new { id = edited.Id, editedAt = Timestamps.UnixMs(edited.EditedAt), edited.MutationSeqId });
         });
 
         // The sender only. The message stays in the history as deleted.

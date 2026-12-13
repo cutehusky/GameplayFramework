@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+using Frameworks.Scripts.Core.Auth;
 using Frameworks.Scripts.Core.Auth.Services;
 using Frameworks.Scripts.Core.Home;
 using Frameworks.Scripts.Core.UI;
@@ -13,6 +14,9 @@ namespace Frameworks.Scripts.Core.Bootstrap
 {
     public class BootstrapViewModel : UIViewModel
     {
+        private const bool CanAutoLogin = false;
+        private const bool CanCommandLineLogin = true;
+        
         private readonly (string Name, Func<UniTask> Run)[] _steps;
         private readonly ReactiveProperty<float> _loadingProgress = new(0f);
         private readonly ReactiveProperty<string> _loadingMessage = new(string.Empty);
@@ -42,6 +46,8 @@ namespace Frameworks.Scripts.Core.Bootstrap
                 ("Downloading hot update bundles", () => service.DownloadHotUpdateBundlesAsync(ReportDownloadProgress)),
                 ("Loading HybridCLR hot update assemblies", () => service.LoadHotUpdateAssembliesAsync()),
                 ("Downloading resource bundles", PrepareResourceBundlesAsync),
+                // Unity can construct the page before UIManager.Awake sets Instance.
+                ("Initializing UI", () => UIManager.Instance.LoadPageAssetReference()),
                 ("Signing in", SignInAsync),
                 ("Opening start page", OpenStartPageAsync)
             };
@@ -196,18 +202,24 @@ namespace Frameworks.Scripts.Core.Bootstrap
             if (AuthService.Instance.ApiClient != null)
                 return;
 
-            var email = ReadArg(LoginEmailArg);
-            var password = ReadArg(LoginPasswordArg);
-            if (email != null || password != null)
+            if (CanCommandLineLogin)
             {
-                await CommandLineLoginAsync(email, password);
-                return;
+                var email = ReadArg(LoginEmailArg);
+                var password = ReadArg(LoginPasswordArg);
+                if (email != null || password != null)
+                {
+                    await CommandLineLoginAsync(email, password);
+                    return;
+                }
             }
 
-            // Restores the saved session, if any. Never fails the bootstrap: without a session the Login page asks for one.
-            using var timeout = new CancellationTokenSource(AutoLoginTimeout);
-            if (!await AuthService.Instance.AutoLogin(timeout.Token))
-                Debug.Log("No saved session could be restored; showing the Login page.");
+            if (CanAutoLogin)
+            {
+                // Restores the saved session, if any. Never fails the bootstrap: without a session the Login page asks for one.
+                using var timeout = new CancellationTokenSource(AutoLoginTimeout);
+                if (!await AuthService.Instance.AutoLogin(timeout.Token))
+                    Debug.Log("No saved session could be restored; showing the Login page.");
+            }
         }
 
         // --login-email/--login-password replace both auto login and the Login page. Any failure terminates the app.
@@ -256,12 +268,13 @@ namespace Frameworks.Scripts.Core.Bootstrap
 
         // Home when the sign-in step succeeded (saved session or command line), otherwise the Login page,
         // which opens Home itself after sign-in.
-        private static async UniTask OpenStartPageAsync()
+        private static UniTask OpenStartPageAsync()
         {
             if (AuthService.Instance.ApiClient != null)
                 UIManager.Instance.ShowPage<HomePage>(replaceCurrent: true);
             else
-                await UIManager.Instance.ShowPage("LoginPage", true);
+                UIManager.Instance.ShowPage<LoginPage>(replaceCurrent: true);
+            return UniTask.CompletedTask;
         }
     }
 }

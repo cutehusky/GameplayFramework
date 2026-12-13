@@ -27,7 +27,7 @@ public sealed class DockerServerAllocator(IConfiguration configuration, TimeoutO
         var network = configuration["Matchmaking:Docker:Network"];
         var address = configuration["Matchmaking:Docker:AdvertisedAddress"] ?? "127.0.0.1";
         var bindAddress = configuration["Matchmaking:Docker:BindAddress"] ?? "127.0.0.1";
-        var backend = configuration["Matchmaking:Docker:BackendUrl"] ?? "http://host.docker.internal:7778";
+        var backend = configuration["Matchmaking:Docker:BackendUrl"] ?? "http://host.docker.internal:17778";
         var name = ContainerName(serverId);
         var container = await InspectAsync(serverId, cancellationToken);
         if (container is null)

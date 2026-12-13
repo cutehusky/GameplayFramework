@@ -1,6 +1,6 @@
 # Initialize signing keys once: pwsh -File docker/auth/Initialize-Jwk.ps1
 # Start: docker compose up -d
-# Local signup confirmation inbox: http://localhost:8025
+# Local signup confirmation inbox: http://localhost:18025
 # Stop: docker compose down
 # Addressables Remote.BuildPath: ServerData/[BuildTarget]
 # Addressables Remote.LoadPath: http://localhost:8888/[BuildTarget]
@@ -46,6 +46,7 @@ services:
       GOTRUE_JWT_ISSUER: http://localhost:9999
       API_EXTERNAL_URL: http://localhost:9999
       GOTRUE_EXTERNAL_EMAIL_ENABLED: "${GOTRUE_EXTERNAL_EMAIL_ENABLED:-true}"
+      GOTRUE_MAILER_AUTOCONFIRM: "${GOTRUE_MAILER_AUTOCONFIRM:-true}"
       GOTRUE_DISABLE_SIGNUP: "${GOTRUE_DISABLE_SIGNUP:-false}"
       # Register http://localhost:9999/callback with the provider and set its credentials locally.
       GOTRUE_EXTERNAL_GOOGLE_ENABLED: "${GOTRUE_EXTERNAL_GOOGLE_ENABLED:-true}"
@@ -97,7 +98,7 @@ services:
       Timeouts__ConnectionTokenLifetimeSeconds: 60
       Jwk__PrivateKey: "${Jwk__PrivateKey:-}"
     ports:
-      - "127.0.0.1:7778:8080"
+      - "127.0.0.1:${REST_API_HOST_PORT:-17778}:8080"
     user: "0"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -157,7 +158,7 @@ services:
       Timeouts__ConnectionTokenLifetimeSeconds: 60
       Jwk__PrivateKey: "${Jwk__PrivateKey:-}"
     ports:
-      - "127.0.0.1:7779:8080"
+      - "127.0.0.1:${GRPC_API_HOST_PORT:-17779}:8080"
     depends_on:
       db:
         condition: service_healthy
@@ -173,7 +174,7 @@ services:
   mailpit:
     image: axllent/mailpit:v1.27.4
     ports:
-      - "127.0.0.1:8025:8025"
+      - "127.0.0.1:${MAILPIT_HOST_PORT:-18025}:8025"
 
   db:
     image: postgres:18-alpine

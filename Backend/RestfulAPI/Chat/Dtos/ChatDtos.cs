@@ -8,9 +8,15 @@ namespace RestfulAPI.Chat.Dtos;
 public record CreateDirectRoomBody(Guid PlayerId);
 
 // ContentType: text (default). Content: 1-1024 characters.
-public record SendMessageBody(string Content, string? ContentType);
+public record SendMessageBody(string Content, string? ContentType, Guid? ReplyToMsgId = null);
+
+public record GetMessagesBody(List<Guid>? MessageIds);
+
+public record ReactionBody(string Reaction);
 
 public record EditMessageBody(string Content);
+
+public record ReportMessageBody(string Reason);
 
 internal static class ChatQuery
 {

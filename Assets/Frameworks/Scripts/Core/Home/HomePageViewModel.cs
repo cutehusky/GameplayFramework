@@ -1,4 +1,5 @@
 using Cysharp.Threading.Tasks;
+using Frameworks.Scripts.Core.Auth;
 using Frameworks.Scripts.Core.Auth.Services;
 using Frameworks.Scripts.Core.Profile;
 using Frameworks.Scripts.Core.Social;
@@ -68,11 +69,11 @@ namespace Frameworks.Scripts.Core.Home
 
         public void OpenChats() => UIManager.Instance.ShowPage<Chat.ChatsPage>();
 
-        public async UniTask LogoutAsync()
+        public void Logout()
         {
             AuthService.Instance.Logout();
             // Home is the root page after sign-in, so the Login page replaces it.
-            await UIManager.Instance.ShowPage("LoginPage", true);
+            UIManager.Instance.ShowPage<LoginPage>(replaceCurrent: true);
         }
     }
 }

@@ -70,6 +70,48 @@ public sealed class ChatGrpcService(ChatService chat, PlayerService players) : D
         return reply;
     }
 
+    public override async Task<MessageList> GetMessages(GetMessagesRequest request, ServerCallContext context)
+    {
+        var messages = await chat.GetMessagesAsync(await PlayerIdAsync(context),
+            GrpcCalls.ParseId(request.RoomId, "room_id"),
+            request.MessageIds.Select(id => GrpcCalls.ParseId(id, "message_ids")).ToList(), context.CancellationToken);
+        var reply = new MessageList();
+        reply.Messages.AddRange(messages.Select(message => message.ToInfo()));
+        return reply;
+    }
+
+    public override async Task<ReactionList> GetReactions(GetMessagesRequest request, ServerCallContext context)
+    {
+        var groups = await chat.GetReactionsAsync(await PlayerIdAsync(context),
+            GrpcCalls.ParseId(request.RoomId, "room_id"),
+            request.MessageIds.Select(id => GrpcCalls.ParseId(id, "message_ids")).ToList(), context.CancellationToken);
+        var reply = new ReactionList();
+        foreach (var group in groups)
+        {
+            var item = new ReactionGroup { MessageId = group.MessageId.ToString("D") };
+            item.Reactions.AddRange(group.Reactions.Select(r => new PlayerReaction
+            {
+                PlayerId = r.PlayerId.ToString("D"), Reaction = r.Reaction, Timestamp = Timestamps.UnixMs(r.Timestamp),
+            }));
+            reply.Items.Add(item);
+        }
+        return reply;
+    }
+
+    public override async Task<Empty> AddReaction(ReactionRequest request, ServerCallContext context)
+    {
+        await chat.AddReactionAsync(await PlayerIdAsync(context), GrpcCalls.ParseId(request.RoomId, "room_id"),
+            GrpcCalls.ParseId(request.MessageId, "message_id"), request.Reaction, context.CancellationToken);
+        return Done;
+    }
+
+    public override async Task<Empty> RemoveReaction(ReactionRequest request, ServerCallContext context)
+    {
+        await chat.RemoveReactionAsync(await PlayerIdAsync(context), GrpcCalls.ParseId(request.RoomId, "room_id"),
+            GrpcCalls.ParseId(request.MessageId, "message_id"), request.Reaction, context.CancellationToken);
+        return Done;
+    }
+
     public override async Task ListenRoom(RoomIdRequest request, IServerStreamWriter<RoomEvent> stream,
         ServerCallContext context)
     {
@@ -78,14 +120,19 @@ public sealed class ChatGrpcService(ChatService chat, PlayerService players) : D
         await chat.AuthorizeMessageReadAsync(playerId, roomId, context.CancellationToken);
         await foreach (var update in chat.ListenAsync(playerId, roomId, context.CancellationToken))
         {
-            await stream.WriteAsync(new RoomEvent
+            var roomEvent = new RoomEvent
             {
                 Kind = update.Kind,
+                MessageId = update.MessageId?.ToString("D") ?? string.Empty,
                 Message = update.Message?.ToInfo(update.SenderName),
                 LastSeqId = update.LastSeqId ?? 0,
                 PlayerId = update.PlayerId?.ToString("D") ?? string.Empty,
                 GroupId = update.GroupId?.ToString("D") ?? string.Empty,
-            });
+            };
+            if (update.ReactionSeqId is { } seq) roomEvent.ReactionSeqId = seq;
+            if (update.LastReactionMutationSeqId is { } latest) roomEvent.LastReactionMutationSeqId = latest;
+            if (update.LastMessageMutationSeqId is { } mutations) roomEvent.LastMessageMutationSeqId = mutations;
+            await stream.WriteAsync(roomEvent);
         }
     }
 
@@ -94,8 +141,11 @@ public sealed class ChatGrpcService(ChatService chat, PlayerService players) : D
         var roomId = GrpcCalls.ParseId(request.RoomId, "room_id");
         var contentType = ParseContentType(request.ContentType);
         var sent = await chat.SendMessageAsync(await PlayerIdAsync(context), roomId, contentType,
-            request.Content, context.CancellationToken);
-        return new SendMessageReply { Id = sent.Id.ToString("D"), SentAt = Timestamps.UnixMs(sent.Timestamp), SeqId = sent.SeqId };
+            request.Content, request.HasReplyToMsgId ? GrpcCalls.ParseId(request.ReplyToMsgId, "reply_to_msg_id") : null,
+            context.CancellationToken);
+        var reply = new SendMessageReply { Id = sent.Id.ToString("D"), SentAt = Timestamps.UnixMs(sent.Timestamp), SeqId = sent.SeqId };
+        if (sent.ReplyToMsgId is { } id) reply.ReplyToMsgId = id.ToString("D");
+        return reply;
     }
 
     public override async Task<EditMessageReply> EditMessage(EditMessageRequest request, ServerCallContext context)
@@ -104,7 +154,17 @@ public sealed class ChatGrpcService(ChatService chat, PlayerService players) : D
         var messageId = GrpcCalls.ParseId(request.MessageId, "message_id");
         var edited = await chat.EditMessageAsync(await PlayerIdAsync(context), roomId, messageId,
             MessageContentType.Text, request.Content, context.CancellationToken);
-        return new EditMessageReply { Id = edited.Id.ToString("D"), EditedAt = Timestamps.UnixMs(edited.EditedAt) };
+        return new EditMessageReply
+        {
+            Id = edited.Id.ToString("D"), EditedAt = Timestamps.UnixMs(edited.EditedAt), MutationSeqId = edited.MutationSeqId
+        };
+    }
+
+    public override async Task<Empty> ReportMessage(ReportMessageRequest request, ServerCallContext context)
+    {
+        await chat.ReportMessageAsync(GrpcCalls.AuthId(context), GrpcCalls.ParseId(request.RoomId, "room_id"),
+            GrpcCalls.ParseId(request.MessageId, "message_id"), request.Reason, context.CancellationToken);
+        return Done;
     }
 
     public override async Task<Empty> DeleteMessage(MessageIdRequest request, ServerCallContext context)

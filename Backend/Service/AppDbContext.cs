@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using NpgsqlTypes;
 using Service.ChatModule.Models;
 using Service.GameServerModule.Models;
@@ -223,10 +223,7 @@ public class AppDbContext(
             .OnDelete(DeleteBehavior.Cascade);
         // Message history pages: newest first within a room (version 7 IDs sort by time).
         builder.Entity<Message>()
-            .HasIndex(m => new { m.RoomId, m.Id });
-        builder.Entity<Message>()
-            .HasIndex(m => new { m.RoomId, m.SeqId })
-            .IsUnique();
+            .HasAlternateKey(m => new { m.RoomId, m.Id });
         
         
         
@@ -280,5 +277,34 @@ public class AppDbContext(
             .HasFilter($"\"{nameof(GameServer.Status)}\" = {(int)GameServerStatus.Disposing}");
         builder.Entity<GameServer>().HasIndex(s => s.RemovedAt)
             .HasFilter($"\"{nameof(GameServer.Status)}\" = {(int)GameServerStatus.Removed}");
+        
+        builder.Entity<Message>()
+            .HasIndex(m => new { m.RoomId, m.SeqId }).IsUnique();
+        builder.Entity<MessageReaction>()
+            .HasIndex(r => new { r.MessageId, r.PlayerId, r.Emoji }).IsUnique()
+            .HasFilter("\"DeletedAt\" IS NULL");
+        builder.Entity<MessageReaction>()
+            .HasOne(r => r.Message)
+            .WithMany(m => m.Reactions)
+            .HasForeignKey(r => r.MessageId);
+        builder.Entity<MessageReaction>()
+            .HasOne(r => r.Player)
+            .WithMany()
+            .HasForeignKey(r => r.PlayerId);
+        builder.Entity<MessageReport>()
+            .HasOne(m => m.Reporter)
+            .WithMany()
+            .HasForeignKey(r => r.ReporterId);
+        builder.Entity<MessageReport>()
+            .HasOne(m => m.Message)
+            .WithMany()
+            .HasForeignKey(r => r.MessageId);
+        builder.Entity<Message>()
+            .HasOne(m => m.ReplyToMessage)
+            .WithMany()
+            .HasPrincipalKey(m => new { m.RoomId, m.Id })
+            .HasForeignKey(m => new { m.RoomId, m.ReplyToMessageId })
+            .HasConstraintName("FK_Messages_RoomReply")
+            .OnDelete(DeleteBehavior.NoAction);
     }
 }

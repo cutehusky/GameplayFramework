@@ -15,7 +15,7 @@ MonoBehaviour:
   m_DefaultGroup: fca9bbf8ecd157841b2b8617bda90bb3
   m_currentHash:
     serializedVersion: 2
-    Hash: edefd859a0a9a36204b48ba5882ef489
+    Hash: 00000000000000000000000000000000
   m_OptimizeCatalogSize: 0
   m_BuildRemoteCatalog: 1
   m_CatalogRequestsTimeout: 0
@@ -101,7 +101,7 @@ MonoBehaviour:
     m_ProfileVersion: 1
   m_LabelTable:
     m_LabelNames:
-    - New Label
+    - UI
     - HotUpdate
     - AOTMetaAssembly
   m_SchemaTemplates: []

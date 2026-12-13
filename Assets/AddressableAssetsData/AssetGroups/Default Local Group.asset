@@ -15,15 +15,76 @@ MonoBehaviour:
   m_GroupName: Default Local Group
   m_GUID: fca9bbf8ecd157841b2b8617bda90bb3
   m_SerializeEntries:
+  - m_GUID: 2243f9ed90b9e9e4b8b6e0b5f3c6c6e3
+    m_Address: Assets/Frameworks/Prefabs/Pages/SocialPage.prefab
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - UI
+    FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: 2529af2120c2ae14a81eebfbfe781c93
+    m_Address: Assets/Frameworks/Prefabs/Pages/GroupsPage.prefab
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - UI
+    FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: 25c3892e00ffab045ae5727d9c3a2cc9
+    m_Address: Assets/Frameworks/Prefabs/Pages/GroupInboxPage.prefab
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - UI
+    FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: 6412d390fb9d1c048a2ae0a61954a09f
+    m_Address: Assets/Frameworks/Prefabs/Pages/GroupDetailPage.prefab
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - UI
+    FlaggedDuringContentUpdateRestriction: 0
   - m_GUID: 64d0d22d29343d24d81f0be91ea19420
     m_Address: Assets/Frameworks/Prefabs/LoginPage.prefab
     m_ReadOnly: 0
-    m_SerializedLabels: []
+    m_SerializedLabels:
+    - UI
+    FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: 915124441a1304c4fbc4e832f2bb2436
+    m_Address: Assets/Frameworks/Prefabs/Pages/FriendRequestsPage.prefab
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - UI
+    FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: 9332b5609206656408aabc34af051a77
+    m_Address: Assets/Frameworks/Prefabs/Pages/PlayerProfilePage.prefab
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - UI
     FlaggedDuringContentUpdateRestriction: 0
   - m_GUID: a449b05da70b9eb409f8f9a32102b1f8
     m_Address: TestObject
     m_ReadOnly: 0
     m_SerializedLabels: []
+    FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: b385c89bd7f3d2147977a8c9fbef4498
+    m_Address: Assets/Frameworks/Prefabs/Pages/BlockedPlayersPage.prefab
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - UI
+    FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: cdc3cb3fd06d42c439f1a9d9a451f315
+    m_Address: Assets/Frameworks/Prefabs/Pages/ChatRoomPage.prefab
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - UI
+    FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: e526ae8eb14ff734481b3ddb44601f71
+    m_Address: Assets/Frameworks/Prefabs/Pages/HomePage.prefab
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - UI
+    FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: fe9142d2d1353304ba13e4bab7cfae5b
+    m_Address: Assets/Frameworks/Prefabs/Pages/ChatsPage.prefab
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - UI
     FlaggedDuringContentUpdateRestriction: 0
   m_ReadOnly: 0
   m_Settings: {fileID: 11400000, guid: 4cacf876c63b20b42ab3834f19daa2a5, type: 2}

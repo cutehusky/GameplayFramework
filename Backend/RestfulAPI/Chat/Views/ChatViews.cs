@@ -12,6 +12,7 @@ public sealed record ChatMessageView(
     Guid Id,
     Guid RoomId,
     int SeqId,
+    long MutationSeqId,
     string Type,
     string ContentType,
     string? Content,
@@ -20,7 +21,8 @@ public sealed record ChatMessageView(
     long SentAt,
     long? EditedAt,
     long EditVersion,
-    bool Deleted);
+    bool Deleted,
+    Guid? ReplyToMsgId);
 
 // Type: direct or group. Name: the other player's name (direct) or the group's name (group).
 // PeerId: the other player of a direct room. Active is false while the two players of a direct room block
@@ -40,8 +42,9 @@ internal static class ChatViews
 {
     public static ChatMessageView ToView(this Message message, string? senderName = null) => new(
         message.Id,
-        message.RoomId ?? Guid.Empty,
+        message.RoomId,
         message.SeqId,
+        message.MutationSeqId,
         message.Type == MessageType.System ? "system" : "user",
         message.ContentType.ToString().ToLowerInvariant(),
         message.DeletedAt is null ? message.Content : null,
@@ -50,7 +53,8 @@ internal static class ChatViews
         UnixMs(message.Timestamp),
         UnixMs(message.EditedAt),
         (message.EditedAt?.Ticks - DateTime.UnixEpoch.Ticks) / 10 ?? 0,
-        message.DeletedAt is not null);
+        message.DeletedAt is not null,
+        message.ReplyToMessageId);
 
     // viewer: the caller, so a direct room is named after the other player.
     public static ChatRoomView ToView(this ChatRoomSummary summary, Guid viewer)

@@ -331,7 +331,7 @@ Every removal records `GameServers.StopReason` (the first reason wins): `match c
 
 ### gRPC API
 
-`Backend/GrcpAPI` (port 7779 in compose, HTTP/2 only) exposes the same operations over gRPC. It uses the same services, checks and configuration as the REST API: both compile `Backend/Shared/GameplayHostSetup.cs`, which registers the options, database, Redis, matchmaking services and GoTrue JWT authentication. Contracts are in `GrcpAPI/Protos`.
+`Backend/GrcpAPI` (host port 17779 by default in Compose, HTTP/2 only) exposes the same operations over gRPC. It uses the same services, checks and configuration as the REST API: both compile `Backend/Shared/GameplayHostSetup.cs`, which registers the options, database, Redis, matchmaking services and GoTrue JWT authentication. Contracts are in `GrcpAPI/Protos`.
 
 | gRPC method | REST equivalent | Auth |
 | --- | --- | --- |

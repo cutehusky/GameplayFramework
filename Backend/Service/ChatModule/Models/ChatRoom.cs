@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 using Service.PlayerModule.Models;
 using Service.SocialModule.Models;
 
@@ -32,6 +32,8 @@ public class ChatRoom
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     // When the newest message was sent (CreatedAt until then); rooms are listed by it.
     public DateTime LastActivityAt { get; set; } = DateTime.UtcNow;
-    public int LastSeqId { get; set; } = 0;
+    public long LastMessageMutationSeqId { get; set; }
+    public long LastReactionMutationSeqId { get; set; }
+    public long LastMessageSeqId { get; set; } = 0;
     public DateTime? DeactivatedAt { get; set; }
 }

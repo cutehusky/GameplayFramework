@@ -563,7 +563,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 236babb7a33d6994b8aa7b7cdb0ff3d6, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Core.UI.UIManager
-  entryPage: {fileID: 6849788141079837425, guid: 5356a4648dd178e42b8b65dec61652e5, type: 3}
+  bootstrapPage: {fileID: 6849788141079837425, guid: 5356a4648dd178e42b8b65dec61652e5, type: 3}
   pageRegistry:
   - key: LoginPage
     address:
@@ -575,12 +575,12 @@ MonoBehaviour:
     prefab: {fileID: 0}
   - key: HomePage
     address:
-      m_AssetGUID: 
+      m_AssetGUID: e526ae8eb14ff734481b3ddb44601f71
       m_SubObjectName: 
       m_SubObjectType: 
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
-    prefab: {fileID: 7526477345277555062, guid: e526ae8eb14ff734481b3ddb44601f71, type: 3}
+    prefab: {fileID: 0}
   - key: SocialPage
     address:
       m_AssetGUID: 
@@ -591,68 +591,68 @@ MonoBehaviour:
     prefab: {fileID: 6231331697019406801, guid: 2243f9ed90b9e9e4b8b6e0b5f3c6c6e3, type: 3}
   - key: FriendRequestsPage
     address:
-      m_AssetGUID: 
+      m_AssetGUID: 915124441a1304c4fbc4e832f2bb2436
       m_SubObjectName: 
       m_SubObjectType: 
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
-    prefab: {fileID: 750914591813657334, guid: 915124441a1304c4fbc4e832f2bb2436, type: 3}
+    prefab: {fileID: 0}
   - key: GroupsPage
     address:
-      m_AssetGUID: 
+      m_AssetGUID: 2529af2120c2ae14a81eebfbfe781c93
       m_SubObjectName: 
       m_SubObjectType: 
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
-    prefab: {fileID: 2864398851000205170, guid: 2529af2120c2ae14a81eebfbfe781c93, type: 3}
+    prefab: {fileID: 0}
   - key: GroupDetailPage
     address:
-      m_AssetGUID: 
+      m_AssetGUID: 6412d390fb9d1c048a2ae0a61954a09f
       m_SubObjectName: 
       m_SubObjectType: 
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
-    prefab: {fileID: 2743889350338270141, guid: 6412d390fb9d1c048a2ae0a61954a09f, type: 3}
+    prefab: {fileID: 0}
   - key: GroupInboxPage
     address:
-      m_AssetGUID: 
+      m_AssetGUID: 25c3892e00ffab045ae5727d9c3a2cc9
       m_SubObjectName: 
       m_SubObjectType: 
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
-    prefab: {fileID: 5005742897034688486, guid: 25c3892e00ffab045ae5727d9c3a2cc9, type: 3}
+    prefab: {fileID: 0}
   - key: PlayerProfilePage
     address:
-      m_AssetGUID: 
+      m_AssetGUID: 9332b5609206656408aabc34af051a77
       m_SubObjectName: 
       m_SubObjectType: 
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
-    prefab: {fileID: 7464172833401026645, guid: 9332b5609206656408aabc34af051a77, type: 3}
+    prefab: {fileID: 0}
   - key: BlockedPlayersPage
     address:
-      m_AssetGUID: 
+      m_AssetGUID: b385c89bd7f3d2147977a8c9fbef4498
       m_SubObjectName: 
       m_SubObjectType: 
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
-    prefab: {fileID: 6231331697019406801, guid: b385c89bd7f3d2147977a8c9fbef4498, type: 3}
+    prefab: {fileID: 0}
   - key: ChatsPage
     address:
-      m_AssetGUID: 
+      m_AssetGUID: fe9142d2d1353304ba13e4bab7cfae5b
       m_SubObjectName: 
       m_SubObjectType: 
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
-    prefab: {fileID: 7284143433691864891, guid: fe9142d2d1353304ba13e4bab7cfae5b, type: 3}
+    prefab: {fileID: 0}
   - key: ChatRoomPage
     address:
-      m_AssetGUID: 
+      m_AssetGUID: cdc3cb3fd06d42c439f1a9d9a451f315
       m_SubObjectName: 
       m_SubObjectType: 
       m_SubObjectGUID: 
       m_EditorAssetChanged: 0
-    prefab: {fileID: 5012595789683413568, guid: cdc3cb3fd06d42c439f1a9d9a451f315, type: 3}
+    prefab: {fileID: 0}
   canvas: {fileID: 1101688449}
   eventSystem: {fileID: 1872934502}
   loadingOverlayPrefab: {fileID: 7696135065407869903, guid: a74e2d85318a71747afc9611cbab28f4, type: 3}

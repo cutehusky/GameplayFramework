@@ -16,6 +16,7 @@ namespace Frameworks.Scripts.Core.Chat
         public string Id { get; set; }
         public string RoomId { get; set; }
         public int SeqId { get; set; }
+        public string ReplyToMsgId { get; set; }
         // user or system (system messages have no sender).
         public string Type { get; set; }
         // text.
@@ -27,14 +28,32 @@ namespace Frameworks.Scripts.Core.Chat
         public long SentAt { get; set; }
         public long? EditedAt { get; set; }
         public long EditVersion { get; set; }
+        public long MutationSeqId { get; set; }
         public bool Deleted { get; set; }
+    }
+
+    public sealed class PlayerReaction
+    {
+        public string PlayerId { get; set; }
+        public string Reaction { get; set; }
+        public long Timestamp { get; set; }
+    }
+
+    public sealed class MessageReactions
+    {
+        public string MessageId { get; set; }
+        public PlayerReaction[] Reactions { get; set; }
     }
 
     public sealed class ChatRoomEventInfo
     {
         public string Kind { get; set; }
+        public string MessageId { get; set; }
         public ChatMessageInfo Message { get; set; }
         public int LastSeqId { get; set; }
+        public long? ReactionSeqId { get; set; }
+        public long? LastReactionMutationSeqId { get; set; }
+        public long? LastMessageMutationSeqId { get; set; }
     }
 
     public sealed class ChatMessageSendResult
@@ -42,12 +61,14 @@ namespace Frameworks.Scripts.Core.Chat
         public string Id { get; set; }
         public long SentAt { get; set; }
         public int SeqId { get; set; }
+        public string ReplyToMsgId { get; set; }
     }
 
     public sealed class ChatMessageEditResult
     {
         public string Id { get; set; }
         public long EditedAt { get; set; }
+        public long MutationSeqId { get; set; }
     }
 
     // A chat room as seen by the signed-in player.
@@ -79,6 +100,7 @@ namespace Frameworks.Scripts.Core.Chat
     {
         // Limit of a message, as enforced by the backend.
         public const int MessageMaxLength = 1024;
+        public const int ReportReasonMaxLength = 1024;
 
         private static BackendApiClient Api =>
             AuthService.Instance.ApiClient ?? throw new InvalidOperationException("Sign in before using chat.");
@@ -156,11 +178,33 @@ namespace Frameworks.Scripts.Core.Chat
             Api.ListenServerEventsAsync($"/chat/rooms/{Id(roomId)}/events",
                 json => onEvent(JsonConvert.DeserializeObject<ChatRoomEventInfo>(json)), token);
 
+        public static async UniTask<MessageReactions[]> GetReactionsAsync(string roomId, string[] messageIds,
+            CancellationToken token) =>
+            JsonConvert.DeserializeObject<MessageReactions[]>(await Api.PostJsonAsync<string>(
+                $"/chat/rooms/{Id(roomId)}/reactions/batch", JsonConvert.SerializeObject(new { messageIds }), token));
+
+        public static UniTask ReportMessageAsync(string roomId, string messageId, string reason, CancellationToken token) =>
+            Api.PostJsonAsync<string>($"/chat/rooms/{Id(roomId)}/messages/{Id(messageId)}/reports",
+                JsonConvert.SerializeObject(new { reason }), token);
+
+        public static UniTask AddReactionAsync(string roomId, string messageId, string reaction, CancellationToken token) =>
+            Api.PostJsonAsync<string>($"/chat/rooms/{Id(roomId)}/messages/{Id(messageId)}/reactions",
+                JsonConvert.SerializeObject(new { reaction }), token);
+
+        public static UniTask RemoveReactionAsync(string roomId, string messageId, string reaction, CancellationToken token) =>
+            Api.DeleteAsync<string>($"/chat/rooms/{Id(roomId)}/messages/{Id(messageId)}/reactions",
+                queryParams: new Dictionary<string, string> { ["reaction"] = reaction }, cancellationToken: token);
+
+        public static async UniTask<ChatMessageInfo[]> GetMessagesAsync(string roomId, string[] messageIds,
+            CancellationToken token) =>
+            JsonConvert.DeserializeObject<ChatMessageInfo[]>(await Api.PostJsonAsync<string>(
+                $"/chat/rooms/{Id(roomId)}/messages/batch", JsonConvert.SerializeObject(new { messageIds }), token));
+
         public static async UniTask<ChatMessageSendResult> SendMessageAsync(string roomId, string content,
-            CancellationToken cancellationToken = default) =>
+            CancellationToken cancellationToken = default, string replyToMsgId = null) =>
             JsonConvert.DeserializeObject<ChatMessageSendResult>(await Api.PostJsonAsync<string>(
                 $"/chat/rooms/{Id(roomId)}/messages",
-                JsonConvert.SerializeObject(new { content, contentType = "text" }), cancellationToken));
+                JsonConvert.SerializeObject(new { content, contentType = "text", replyToMsgId }), cancellationToken));
 
         // The sender only.
         public static async UniTask<ChatMessageEditResult> EditMessageAsync(string roomId, string messageId,
