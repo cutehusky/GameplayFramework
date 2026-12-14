@@ -68,12 +68,16 @@ namespace Service.Migrations
                     b.HasIndex("GroupId")
                         .IsUnique();
 
-                    b.HasIndex("PlayerId2");
-
                     b.HasIndex("LastActivityAt", "Id");
 
                     b.HasIndex("PlayerId1", "PlayerId2")
                         .IsUnique();
+
+                    b.HasIndex("PlayerId1", "LastActivityAt", "Id")
+                        .HasFilter("\"PlayerId1\" IS NOT NULL");
+
+                    b.HasIndex("PlayerId2", "LastActivityAt", "Id")
+                        .HasFilter("\"PlayerId2\" IS NOT NULL");
 
                     b.ToTable("ChatRooms", t =>
                         {
@@ -126,10 +130,16 @@ namespace Service.Migrations
 
                     b.HasIndex("SenderId");
 
+                    b.HasIndex("RoomId", "Id");
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("RoomId", "Id"), new[] { "SeqId", "MutationSeqId", "EditedAt", "DeletedAt" });
+
                     b.HasIndex("RoomId", "ReplyToMessageId");
 
                     b.HasIndex("RoomId", "SeqId")
                         .IsUnique();
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("RoomId", "SeqId"), new[] { "Id", "MutationSeqId", "EditedAt", "DeletedAt" });
 
                     b.ToTable("Messages", t =>
                         {

@@ -6,7 +6,7 @@ namespace Service.ChatModule.Services;
 
 public sealed class ChatRoomCounterCache(AppDbContext db, IDatabase redis, ILogger<ChatRoomCounterCache> logger)
 {
-    internal sealed record Counters(int LastSeqId, long LastMessageMutationSeqId, long LastReactionMutationSeqId);
+    internal sealed record Counters(long LastSeqId, long LastMessageMutationSeqId, long LastReactionMutationSeqId);
 
     internal static RedisKey Key(Guid roomId) => $"{ChatRecentMessageCache.RoomTag(roomId)}:counters";
 

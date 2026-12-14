@@ -76,7 +76,7 @@ internal static class ChatEndpoints
             GetMessagesBody body, PlayerService players, ChatService service, CancellationToken token) =>
         {
             var playerId = await PlayerIdAsync(principal, players, token);
-            var messages = await service.GetMessagesAsync(playerId, roomId, body.MessageIds ?? [], token);
+            var messages = await service.BatchGetChatMessagesByIdsAsync(playerId, roomId, body.MessageIds ?? [], token);
             return Results.Ok(messages.Select(message => message.ToView()));
         });
 

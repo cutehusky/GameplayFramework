@@ -194,9 +194,13 @@ public class AppDbContext(
         builder.Entity<ChatRoom>()
             .HasIndex(c => new { c.GroupId })
             .IsUnique();
-        // The direct rooms of a player, by PlayerId2 (the unique index above covers PlayerId1).
+        // Direct-room pagination uses the same activity cursor for either participant.
         builder.Entity<ChatRoom>()
-            .HasIndex(c => c.PlayerId2);
+            .HasIndex(c => new { c.PlayerId1, c.LastActivityAt, c.Id })
+            .HasFilter("\"PlayerId1\" IS NOT NULL");
+        builder.Entity<ChatRoom>()
+            .HasIndex(c => new { c.PlayerId2, c.LastActivityAt, c.Id })
+            .HasFilter("\"PlayerId2\" IS NOT NULL");
         builder.Entity<ChatRoom>()
             .HasIndex(c => new { c.LastActivityAt, c.Id });
         
@@ -221,9 +225,13 @@ public class AppDbContext(
             .WithMany(r => r.Messages)
             .HasForeignKey(m => m.RoomId)
             .OnDelete(DeleteBehavior.Cascade);
-        // Message history pages: newest first within a room (version 7 IDs sort by time).
+        // Composite target for room-scoped replies.
         builder.Entity<Message>()
             .HasAlternateKey(m => new { m.RoomId, m.Id });
+        // Batch cache validation filters by room and message IDs, not history order.
+        builder.Entity<Message>()
+            .HasIndex(m => new { m.RoomId, m.Id })
+            .IncludeProperties(m => new { m.SeqId, m.MutationSeqId, m.EditedAt, m.DeletedAt });
         
         
         
@@ -278,8 +286,10 @@ public class AppDbContext(
         builder.Entity<GameServer>().HasIndex(s => s.RemovedAt)
             .HasFilter($"\"{nameof(GameServer.Status)}\" = {(int)GameServerStatus.Removed}");
         
+        // Cover the lightweight version check for cached history without indexing message bodies.
         builder.Entity<Message>()
-            .HasIndex(m => new { m.RoomId, m.SeqId }).IsUnique();
+            .HasIndex(m => new { m.RoomId, m.SeqId }).IsUnique()
+            .IncludeProperties(m => new { m.Id, m.MutationSeqId, m.EditedAt, m.DeletedAt });
         builder.Entity<MessageReaction>()
             .HasIndex(r => new { r.MessageId, r.PlayerId, r.Emoji }).IsUnique()
             .HasFilter("\"DeletedAt\" IS NULL");

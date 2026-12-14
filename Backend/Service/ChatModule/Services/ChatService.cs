@@ -88,7 +88,7 @@ public class ChatService(
             ?? throw new ChatException(404, "Group chat not found, or you are not a member of the group.");
     }
 
-    public async Task<List<Message>> GetMessagesAsync(
+    public async Task<List<Message>> BatchGetChatMessagesByIdsAsync(
         Guid playerId,
         Guid chatroomId,
         List<Guid> messageIds,
@@ -772,7 +772,7 @@ public class ChatService(
         .Include(cr => cr.Group)
         .LeftJoin(db.Messages.Include(m => m.Sender),
             room => new { RoomId = room.Id, SeqId = room.LastMessageSeqId },
-            message => new { message.RoomId, SeqId = (long)message.SeqId },
+            message => new { message.RoomId, message.SeqId },
             (room, message) => new ChatRoomSummary(room, message));
 
     private async Task LockPlayersAsync(List<Guid> playerIds, CancellationToken token)

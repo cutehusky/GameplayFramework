@@ -20,7 +20,7 @@ public class Message
     public Guid Id { get; set; }
     
     // Monotonically increasing within a room.
-    public int SeqId { get; set; }
+    public long SeqId { get; set; }
     // Latest edit or deletion in this room. New messages start at zero.
     public long MutationSeqId { get; set; }
 

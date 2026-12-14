@@ -11,7 +11,7 @@ namespace RestfulAPI.Chat.Views;
 public sealed record ChatMessageView(
     Guid Id,
     Guid RoomId,
-    int SeqId,
+    long SeqId,
     long MutationSeqId,
     string Type,
     string ContentType,

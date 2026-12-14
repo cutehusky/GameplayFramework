@@ -72,7 +72,7 @@ public sealed class ChatGrpcService(ChatService chat, PlayerService players) : D
 
     public override async Task<MessageList> GetMessages(GetMessagesRequest request, ServerCallContext context)
     {
-        var messages = await chat.GetMessagesAsync(await PlayerIdAsync(context),
+        var messages = await chat.BatchGetChatMessagesByIdsAsync(await PlayerIdAsync(context),
             GrpcCalls.ParseId(request.RoomId, "room_id"),
             request.MessageIds.Select(id => GrpcCalls.ParseId(id, "message_ids")).ToList(), context.CancellationToken);
         var reply = new MessageList();
