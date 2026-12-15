@@ -39,6 +39,24 @@ namespace Frameworks.Scripts.UI
         public Observable<Unit> NearEnd => _nearEnd;
 
         public int Count => _count;
+        private int _pendingIndex;
+        private float _pendingOffset;
+
+        public int FirstVisible(out float offset)
+        {
+            offset = 0;
+            return CanLayOut && !_pendingRefill && _count > 0 && scrollRect.content.childCount > 0
+                ? scrollRect.GetFirstItem(out offset) : -1;
+        }
+
+        public void ScrollTo(int index, float offset = 0)
+        {
+            if (_provide == null) return;
+            _pendingIndex = Mathf.Clamp(index, 0, Mathf.Max(0, _count - 1));
+            _pendingOffset = _count == 0 ? 0 : Mathf.Max(0, offset);
+            _pendingRefill = true;
+            ApplyPendingRefill();
+        }
 
         // Pages render while they bind (in their own Awake), which may come before this component's Awake.
         private void Awake() => EnsureInitialized();
@@ -73,15 +91,19 @@ namespace Frameworks.Scripts.UI
             if (!_pendingRefill || !CanLayOut)
                 return;
             _pendingRefill = false;
+            scrollRect.StopMovement();
             scrollRect.totalCount = _count;
-            scrollRect.RefillCells();
+            scrollRect.RefillCells(_pendingIndex, _pendingOffset);
+            _pendingIndex = 0;
+            _pendingOffset = 0;
         }
 
         private void OnDestroy() => _nearEnd.Dispose();
 
         // Fills the list with count rows made from prefab, scrolled to the top. A different prefab than last time
         // (another tab) drops the pooled rows of the old one.
-        public void Show(Component prefab, int count, Action<GameObject, int> provide)
+        public void Show(Component prefab, int count, Action<GameObject, int> provide,
+            int firstIndex = 0, float offset = 0)
         {
             EnsureInitialized();
             var prefabObject = prefab.gameObject;
@@ -95,14 +117,7 @@ namespace Frameworks.Scripts.UI
             }
             _provide = provide;
             _count = count;
-            if (!CanLayOut)
-            {
-                _pendingRefill = true;
-                return;
-            }
-            scrollRect.StopMovement();
-            scrollRect.totalCount = count;
-            scrollRect.RefillCells();
+            ScrollTo(firstIndex, offset);
         }
 
         // Show when source (the list behind the rows), its version or the prefab changed since the last call;

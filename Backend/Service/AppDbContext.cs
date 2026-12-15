@@ -19,6 +19,7 @@ public class AppDbContext(
     public DbSet<GroupInvitation> GroupInvitations => Set<GroupInvitation>();
     public DbSet<GroupJoinRequest> GroupJoinRequests => Set<GroupJoinRequest>();
     public DbSet<ChatRoom> ChatRooms => Set<ChatRoom>();
+    public DbSet<ChatRoomMemberLastSeen> ChatRoomMemberLastSeens => Set<ChatRoomMemberLastSeen>();
     public DbSet<Message> Messages => Set<Message>();
     public DbSet<GameServer> GameServers => Set<GameServer>();
     public DbSet<Match> Matches => Set<Match>();
@@ -151,6 +152,7 @@ public class AppDbContext(
         builder.Entity<GroupJoinRequest>()
             .HasIndex(r => new { r.RequesterId, r.Id });
 
+        builder.Entity<Group>().HasQueryFilter(g => g.DeletedAt == null);
         builder.Entity<Group>()
             .HasOne(g => g.Owner)
             .WithMany()
@@ -173,6 +175,7 @@ public class AppDbContext(
             .HasIndex(g => new { g.GroupId, g.Role })
             .IsUnique().HasFilter($"\"{nameof(GroupMember.Role)}\" = 'Owner'");
         
+        builder.Entity<ChatRoom>().HasQueryFilter(room => room.DeletedAt == null);
         builder.Entity<ChatRoom>()
             .ToTable(t =>
                 t.HasCheckConstraint("CK_ChatRoom_Type",
@@ -197,12 +200,23 @@ public class AppDbContext(
         // Direct-room pagination uses the same activity cursor for either participant.
         builder.Entity<ChatRoom>()
             .HasIndex(c => new { c.PlayerId1, c.LastActivityAt, c.Id })
-            .HasFilter("\"PlayerId1\" IS NOT NULL");
+            .HasFilter("\"PlayerId1\" IS NOT NULL AND \"DeactivatedAt\" IS NULL");
         builder.Entity<ChatRoom>()
             .HasIndex(c => new { c.PlayerId2, c.LastActivityAt, c.Id })
-            .HasFilter("\"PlayerId2\" IS NOT NULL");
+            .HasFilter("\"PlayerId2\" IS NOT NULL AND \"DeactivatedAt\" IS NULL");
         builder.Entity<ChatRoom>()
-            .HasIndex(c => new { c.LastActivityAt, c.Id });
+            .HasIndex(c => new { c.Id, c.LastActivityAt })
+            .HasFilter("\"GroupId\" IS NOT NULL AND \"DeactivatedAt\" IS NULL");
+        builder.Entity<ChatRoomMemberLastSeen>()
+            .HasKey(m => new { m.RoomId, m.PlayerId });
+        builder.Entity<ChatRoomMemberLastSeen>()
+            .HasOne(m => m.ChatRoom)
+            .WithMany()
+            .HasForeignKey(m => m.RoomId);
+        builder.Entity<ChatRoomMemberLastSeen>()
+            .HasOne(m => m.Player)
+            .WithMany()
+            .HasForeignKey(m => m.PlayerId);
         
         builder.Entity<Message>()
             .ToTable(
@@ -215,7 +229,7 @@ public class AppDbContext(
             .HasOne(c => c.ChatRoom)
             .WithOne(cr => cr.Group)
             .HasForeignKey<ChatRoom>(c => c.GroupId)
-            // Deleting a group deletes its chat room (and, below, the room's messages).
+            // Only a physical purge cascades to the room and its messages.
             .OnDelete(DeleteBehavior.Cascade);
         
         builder.Entity<Message>().HasOne(m => m.Sender)

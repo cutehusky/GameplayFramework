@@ -8,7 +8,7 @@ using Newtonsoft.Json;
 
 namespace Frameworks.Scripts.Core.Profile
 {
-    // A player's public profile, as returned by /players/me and /players/{id}.
+    // A player's public profile from /players/me/profile or /players/{id}/profile.
     public sealed class PlayerProfileInfo
     {
         public string Id { get; set; }
@@ -17,7 +17,7 @@ namespace Frameworks.Scripts.Core.Profile
         public string BackgroundId { get; set; }
     }
 
-    // A player found by GET /players?q=: the public profile plus whether the caller and this player are friends.
+    // Search and batch results include the caller's relationship to the player.
     public sealed class PlayerSearchResult
     {
         public string Id { get; set; }
@@ -25,6 +25,7 @@ namespace Frameworks.Scripts.Core.Profile
         public string AvatarId { get; set; }
         public string BackgroundId { get; set; }
         public bool IsFriend { get; set; }
+        public bool IsBlocked { get; set; }
     }
 
     public enum PlayerSearchStatus
@@ -69,7 +70,7 @@ namespace Frameworks.Scripts.Core.Profile
 
         public static async UniTask<PlayerProfileInfo> GetMyProfileAsync(CancellationToken cancellationToken = default)
         {
-            var json = await Api.GetAsync<string>("/players/me", cancellationToken: cancellationToken);
+            var json = await Api.GetAsync<string>("/players/me/profile", cancellationToken: cancellationToken);
             return JsonConvert.DeserializeObject<PlayerProfileInfo>(json);
         }
 
@@ -101,12 +102,17 @@ namespace Frameworks.Scripts.Core.Profile
         public static async UniTask<PlayerProfileInfo> GetProfileAsync(string playerId,
             CancellationToken cancellationToken = default)
         {
-            var json = await Api.GetAsync<string>($"/players/{Uri.EscapeDataString(playerId)}",
+            var json = await Api.GetAsync<string>($"/players/{Uri.EscapeDataString(playerId)}/profile",
                 cancellationToken: cancellationToken);
             return JsonConvert.DeserializeObject<PlayerProfileInfo>(json);
         }
 
-        // Matches name terms, fragments, or a player ID. Leaves out the caller and players blocked either way.
+        public static async UniTask<PlayerSearchResult[]> GetPlayersAsync(Guid[] playerIds,
+            CancellationToken cancellationToken = default) =>
+            JsonConvert.DeserializeObject<PlayerSearchResult[]>(await Api.PostJsonAsync<string>(
+                "/players/batch", JsonConvert.SerializeObject(new { playerIds }), cancellationToken));
+
+        // Matches name terms, fragments, or a player ID. Blocks in either direction set IsBlocked.
         public static async UniTask<PageResult<PlayerSearchResult>> SearchPlayersAsync(string query,
             string cursor = null, int limit = 0, CancellationToken cancellationToken = default,
             PlayerSearchStatus status = PlayerSearchStatus.Active)
@@ -135,7 +141,7 @@ namespace Frameworks.Scripts.Core.Profile
         {
             var body = JsonConvert.SerializeObject(new { name, avatarId, backgroundId },
                 new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore });
-            await Api.PatchJsonAsync<string>("/players/me", body, cancellationToken);
+            await Api.PatchJsonAsync<string>("/players/me/profile", body, cancellationToken);
         }
 
         // Refreshes the cached session and the pages that display it after the profile is saved.

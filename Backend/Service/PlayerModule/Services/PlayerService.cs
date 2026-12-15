@@ -10,12 +10,13 @@ using Service.PlayerModule.Policies;
 using Service.PlayerModule.Repositories;
 using Service.PlayerModule.Views;
 using Service.Shared;
+using Service.SocialModule.Services;
 
 namespace Service.PlayerModule.Services;
 
 // Player operations shared by every module and API.
 public sealed class PlayerService(IPlayerRepository playerRepo, AppDbContext db, IUserProfilePolicy profilePolicy,
-    ILogger<PlayerService> logger)
+    ILogger<PlayerService> logger, FriendService friendService)
 {
     // Maps a JWT subject (GoTrue user id) to Player.Id, the gameplay ID used by tickets, rosters and
     // connection tokens. Throws 404 until the profile has been initialized.
@@ -53,6 +54,34 @@ public sealed class PlayerService(IPlayerRepository playerRepo, AppDbContext db,
         return player;
     }
 
+    public async Task<List<(PlayerProfileView Player, bool IsFriend, bool IsBlocked)>> GetPlayersAsync(string authId,
+        Guid[] playerIds, CancellationToken token)
+    {
+        if (playerIds is not { Length: > 0 and <= 100 } || playerIds.Contains(Guid.Empty))
+            throw new ServiceException(400, "Provide 1 to 100 valid player IDs.");
+
+        var callerId = await GetRequiredActivePlayerIdAsync(authId, token);
+        var profiles = await playerRepo.FindByIdsAsync(playerIds, token);
+        if (profiles.Count == 0)
+            return [];
+
+        // Account status stays authoritative even when the public profile is cached.
+        var ids = profiles.Keys.ToArray();
+        var activeIds = await db.Players
+            .Where(p => ids.Contains(p.Id) && p.Status == PlayerStatus.Active)
+            .Select(p => p.Id)
+            .ToListAsync(token);
+        if (activeIds.Count == 0)
+            return [];
+        var blocked = await friendService.GetBlockedIdsAsync(callerId, token);
+        var friends = await friendService.GetFriendIdsAsync(callerId, token);
+        return activeIds.Select(id =>
+        {
+            var isBlocked = blocked.Contains(id);
+            return (PlayerProfileView.From(profiles[id]), !isBlocked && friends.Contains(id), isBlocked);
+        }).ToList();
+    }
+
     public async Task<PlayerSettings> GetSettingsAsync(string authId, CancellationToken cancellationToken)
     {
         var player = await FindRequiredPlayerAsync(authId, cancellationToken);
@@ -83,9 +112,9 @@ public sealed class PlayerService(IPlayerRepository playerRepo, AppDbContext db,
     }
     
     // Matches search terms, name fragments, or an exact player ID, filtered by status and sorted by name.
-    // Leaves out the caller and players blocked either way; IsFriend marks the caller's friends.
+    // Exclude only the caller from the selected status. Return relationship flags for each match.
     // Keyset: (Name, Id) ascending.
-    public async Task<Page<(PlayerProfileView Player, bool IsFriend)>> SearchPlayersAsync(string authId, string? query,
+    public async Task<Page<(PlayerProfileView Player, bool IsFriend, bool IsBlocked)>> SearchPlayersAsync(string authId, string? query,
         string? cursor, int? limit, CancellationToken cancellationToken, PlayerStatus status = PlayerStatus.Active)
     {
         if (!Enum.IsDefined(status))
@@ -96,10 +125,7 @@ public sealed class PlayerService(IPlayerRepository playerRepo, AppDbContext db,
         var callerId = await GetRequiredActivePlayerIdAsync(authId, cancellationToken);
         var text = query?.Trim() ?? string.Empty;
         var candidates = db.Players.AsNoTracking()
-            .Where(p => p.Status == status && p.Id != callerId)
-            .Where(p => !db.BlacklistEntries.Any(b =>
-                (b.PlayerId == callerId && b.BlockedPlayerId == p.Id) ||
-                (b.PlayerId == p.Id && b.BlockedPlayerId == callerId)));
+            .Where(p => p.Status == status && p.Id != callerId);
         if (Guid.TryParse(text, out var playerId))
             candidates = candidates.Where(p => p.Id == playerId);
         else if (text.Length < PlayerModelLimits.SearchMinLength)
@@ -120,19 +146,21 @@ public sealed class PlayerService(IPlayerRepository playerRepo, AppDbContext db,
                                                || (p.Name == name && p.Id > id));
         }
 
-        // EF's ToListAsync, named in full: LinqToDB has one with the same signature.
-        var rows = await EntityFrameworkQueryableExtensions.ToListAsync(candidates
+        var rows = await candidates
             .OrderBy(p => p.Name)
             .ThenBy(p => p.Id)
             .Take(take + 1)
-            .Select(p => new
-            {
-                Player = new PlayerProfileView(p.Id, p.Name, p.AvatarId, p.BackgroundId),
-                IsFriend = db.Friends.Any(f =>
-                    (f.PlayerId == callerId && f.FriendId == p.Id) || (f.PlayerId == p.Id && f.FriendId == callerId)),
-            }), cancellationToken);
-        return Paging.ToPage(rows, take, r => Paging.Encode(r.Player.Name, r.Player.Id))
-            .Map(r => (r.Player, r.IsFriend));
+            .Select(p => new PlayerProfileView(p.Id, p.Name, p.AvatarId, p.BackgroundId))
+            .ToListAsync(cancellationToken);
+        if (rows.Count == 0)
+            return new([], null);
+        var blocked = await friendService.GetBlockedIdsAsync(callerId, cancellationToken);
+        var friends = await friendService.GetFriendIdsAsync(callerId, cancellationToken);
+        return Paging.ToPage(rows, take, p => Paging.Encode(p.Name, p.Id)).Map(p =>
+        {
+            var isBlocked = blocked.Contains(p.Id);
+            return (p, !isBlocked && friends.Contains(p.Id), isBlocked);
+        });
     }
 
     // Changes the player's own name, avatar and/or profile background; null leaves a field unchanged.

@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using Frameworks.Scripts.Core.UI;
 using Frameworks.Scripts.UI;
+using Nobi.UiRoundedCorners;
 using R3;
 using TMPro;
 using UnityEngine;
@@ -16,6 +18,54 @@ namespace Frameworks.Scripts.Core.Chat
     {
         private static readonly Vector3 FlippedRow = new(1f, -1f, 1f);
         private ReportMessageDialog _reportDialog;
+        internal string RoomId => ViewModel.RoomId;
+
+        private IReadOnlyList<ChatMessageInfo> _rendered = Array.Empty<ChatMessageInfo>();
+        private GameObject _jump;
+
+        private void LateUpdate()
+        {
+            if (ViewModel.History is not { } history || UIManager.Instance.GetTopPage() != gameObject)
+                return;
+            var first = list.FirstVisible(out var offset);
+            if (first < 0 || first >= _rendered.Count) return;
+            history.AnchorSeqId = _rendered[first].SeqId;
+            history.Offset = Mathf.Max(0, offset);
+            var away = first != 0 || offset > 1f;
+            if (_jump.activeSelf != away) _jump.SetActive(away);
+            if (first == 0 && ViewModel.AwaitingLatest)
+                ViewModel.LatestVisible(_rendered[0].SeqId);
+        }
+
+        private void CreateJumpButton()
+        {
+            // The list itself is inverted. Anchor at its local top and flip the control upright.
+            _jump = new GameObject("Go to latest", typeof(RectTransform)) { layer = list.gameObject.layer };
+            var rect = (RectTransform)_jump.transform;
+            rect.SetParent(list.transform, false);
+            rect.anchorMin = rect.anchorMax = Vector2.one;
+            rect.anchoredPosition = new Vector2(-48, -44);
+            rect.sizeDelta = new Vector2(56, 56);
+            rect.localScale = FlippedRow;
+            _jump.AddComponent<LayoutElement>().ignoreLayout = true;
+            var face = _jump.AddComponent<Image>();
+            face.color = new Color32(76, 86, 209, 255);
+            _jump.AddComponent<ImageWithIndependentRoundedCorners>().r = Vector4.one * 28;
+            var button = _jump.AddComponent<Button>();
+            button.targetGraphic = face;
+            button.onClick.AddListener(() => list.ScrollTo(0));
+            foreach (var side in new[] { -1, 1 })
+            {
+                var stroke = new GameObject("Chevron", typeof(RectTransform)) { layer = _jump.layer };
+                var line = (RectTransform)stroke.transform;
+                line.SetParent(rect, false);
+                line.sizeDelta = new Vector2(17, 4);
+                line.anchoredPosition = new Vector2(side * 5.5f, 0);
+                line.localRotation = Quaternion.Euler(0, 0, side * 45);
+                stroke.AddComponent<Image>().raycastTarget = false;
+            }
+            _jump.SetActive(false);
+        }
 
         [Header("Header")]
         [SerializeField] private Button backButton;
@@ -46,6 +96,7 @@ namespace Frameworks.Scripts.Core.Chat
 
         protected override void BindPage()
         {
+            CreateJumpButton();
             _reportDialog = new ReportMessageDialog(transform, messageInput, sendButton, backButton, ViewModel);
             messageInput.characterLimit = ChatApi.MessageMaxLength;
             messageInput.BindTo(ViewModel.Draft, this);
@@ -55,10 +106,11 @@ namespace Frameworks.Scripts.Core.Chat
                 titleLabel.text = room == null ? "Chat" : UIUtil.EscapeRichText(room.Name);
                 if (subtitleLabel != null)
                     subtitleLabel.text = room == null ? "Loading…"
+                        : !room.Active && !room.IsDirect ? room.LastMessage == null ? "No longer a member" : "Group deleted"
                         : !room.Active ? "You can't send messages in this chat."
                         : room.IsDirect ? "Direct chat" : "Group chat";
                 if (peerButton != null)
-                    peerButton.gameObject.SetActive(room != null);
+                    peerButton.gameObject.SetActive(room != null && (room.IsDirect || room.Active));
                 UpdateComposer();
                 list.RefreshVisible();
             }).AddTo(this);
@@ -129,8 +181,22 @@ namespace Frameworks.Scripts.Core.Chat
         {
             var messages = ViewModel.Messages;
             var items = messages.Items.CurrentValue;
+            var history = ViewModel.History;
+            var anchor = history?.AnchorSeqId ?? 0;
+            var offset = history?.Offset ?? 0;
+            var first = list.FirstVisible(out var currentOffset);
+            if (first >= 0 && first < _rendered.Count)
+            {
+                // Follow new messages only when already pinned to the bottom.
+                var follow = first == 0 && currentOffset <= 1f && UIManager.Instance.GetTopPage() == gameObject;
+                anchor = follow ? 0 : _rendered[first].SeqId;
+                offset = currentOffset;
+            }
+            var start = FindAnchor(items, anchor);
+            _rendered = items;
+            if (items.Count == 0) _jump.SetActive(false);
             SetEmpty(emptyLabel, items.Count == 0);
-            list.Present(messages, messages.Version, rowPrefab, items.Count, (instance, index) =>
+            list.Show(rowPrefab, items.Count, (instance, index) =>
             {
                 if (index >= items.Count)
                     return;
@@ -158,8 +224,14 @@ namespace Frameworks.Scripts.Core.Chat
                     ViewModel.CanSend ? (emoji, add) => ViewModel.ChangeReactionAsync(message.Id, emoji, add).Forget() : null);
                 row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
 
-                if (!string.IsNullOrEmpty(message.SenderId) && !mine)
-                    row.OnAvatarClick(() => ViewModel.OpenProfile(message.SenderId));
+                var playerId = message.PlayerId;
+                var hasPlayer = !string.IsNullOrEmpty(playerId);
+                var contact = hasPlayer && ViewModel.CanContact(message);
+                row.SetPlayer(playerId, ChatRoomPageViewModel.AvatarId(message), message.NoticePlayerId != null,
+                    hasPlayer ? () => ViewModel.OpenProfile(playerId) : null,
+                    contact ? () => ViewModel.OpenDirectChatAsync(playerId).Forget() : null,
+                    ViewModel.CanAddFriend(message) ? () => ViewModel.AddFriendAsync(message).Forget() : null,
+                    contact ? () => ViewModel.BlockPlayerAsync(message).Forget() : null);
                 var canChange = mine && !message.Deleted && ViewModel.CanSend;
                 row.SetSender(mine, message.Deleted ? null : message.Content,
                     !mine && !string.IsNullOrEmpty(message.SenderId) ? () => ViewModel.OpenProfile(message.SenderId) : null,
@@ -168,7 +240,21 @@ namespace Frameworks.Scripts.Core.Chat
                     canChange ? () => ViewModel.DeleteAsync(message).Forget() : null,
                     !mine && !message.Deleted && message.Type == "user" && !string.IsNullOrEmpty(message.SenderId)
                         ? () => _reportDialog.Open(message) : null);
-            });
+            }, start, anchor == 0 ? 0 : offset);
+        }
+
+        // Messages are newest first. A missing anchor falls back to the nearest older row.
+        private static int FindAnchor(IReadOnlyList<ChatMessageInfo> items, long anchor)
+        {
+            if (anchor == 0 || items.Count == 0) return 0;
+            int low = 0, high = items.Count - 1;
+            while (low < high)
+            {
+                var mid = low + (high - low) / 2;
+                if (items[mid].SeqId > anchor) low = mid + 1;
+                else high = mid;
+            }
+            return low;
         }
     }
 }

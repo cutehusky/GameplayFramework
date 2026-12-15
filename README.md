@@ -15,6 +15,12 @@ GameplayFramework will provide a Unity client, an **ASP.NET Core gameplay backen
 - **Automatic server allocation** to start or reserve a dedicated Unity server, wait for it to become ready, return connection details to players, and release it when the match ends. Unity Netcode for GameObjects carries gameplay traffic.
 - **Resource version management** for tracking and distributing Addressables catalogs, asset bundles, and HybridCLR hot-update DLLs by build target. The Unity client checks for updates during startup and downloads the files it needs.
 
+## Design guides
+
+- [Friends, blocks and groups](docs/social-design.md) covers permissions, membership changes and their effects on chat.
+- [Chat caching and realtime delivery](docs/chat-flow.md) covers Redis, history queries, streaming, recovery and Unity state.
+- [Matchmaking flow](docs/matchmaking-flow.md) follows a player from sign-in through a match.
+
 ## Multiplayer flow
 
 ```mermaid
@@ -119,3 +125,26 @@ Install these separately after cloning. Git ignores local imports under `Assets/
 | [`Assets/Frameworks/Editor/`](Assets/Frameworks/Editor) | Hot-update DLL export tooling |
 | [`Assets/AddressableAssetsData/`](Assets/AddressableAssetsData) | Catalog, profile, and bundle group settings |
 | [`docker/`](docker) | Local auth and CDN tooling |
+
+### Chat stress client
+
+Use Node.js 25 from the repository root against a disposable local stack. The first run creates numbered accounts such as `chat-load-1@example.com`. GoTrue must auto-confirm signups. Accounts, rooms, read receipts and messages persist.
+
+```powershell
+$env:CHAT_PASSWORD = [guid]::NewGuid().ToString()
+$env:USERS = "20"
+$env:SIGNUP = "1"
+node Backend/scripts/chat-stress.ts
+
+# Reuse the same accounts and password for the measured run.
+$env:SIGNUP = "0"
+$env:MESSAGES = "100"
+$env:INTERVAL_MS = "200"
+node Backend/scripts/chat-stress.ts
+```
+
+Keep the password to reuse these accounts across sessions. Change `CHAT_PREFIX` (default `chat-load`) for a fresh cohort. Set `CHAT_AUTH` and `CHAT_API` to override the local GoTrue and REST URLs on ports 9999 and 17778. Use dedicated test services only.
+
+Each pair starts 100 ms apart (`RAMP_MS`). Each player initializes their profile, opens an SSE connection and loads the chat list. One player finds or creates the direct room. Both load history, resolve senders, fetch existing reactions, exchange text messages and coalesce seen updates. Defaults are 2 users (must be even), 10 sends each and 500 ms between a response and the next send. Runs should finish within the access token lifetime. The client does not refresh tokens or reconnect streams.
+
+The report includes HTTP latency percentiles, successful sends per second over the whole run including setup, and unique peer deliveries. Errors or missing deliveries after a five-second grace period cause a nonzero exit. Run `node --test Backend/scripts/chat-stress.test.ts` for isolated mock tests.

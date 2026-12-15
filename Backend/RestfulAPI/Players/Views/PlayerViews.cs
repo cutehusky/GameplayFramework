@@ -4,8 +4,8 @@ namespace RestfulAPI.Players.Views;
 
 // Response shapes of the player endpoints.
 
-// GET /players?q=: a public profile plus whether the caller and this player are friends.
-public sealed record PlayerSearchView(Guid Id, string Name, string AvatarId, string BackgroundId, bool IsFriend);
+// Search and batch results include the caller's relationship to the player.
+public sealed record PlayerSearchView(Guid Id, string Name, string AvatarId, string BackgroundId, bool IsFriend, bool IsBlocked);
 
 // The avatars and profile backgrounds players can choose from.
 public sealed record PlayerAppearanceView(
@@ -18,6 +18,6 @@ public sealed record PlayerAppearanceView(
 
 internal static class PlayerViews
 {
-    public static PlayerSearchView ToSearchView(this PlayerProfileView playerProfile, bool isFriend) =>
-        new(playerProfile.Id, playerProfile.Name, playerProfile.AvatarId, playerProfile.BackgroundId, isFriend);
+    public static PlayerSearchView ToSearchView(this (PlayerProfileView Player, bool IsFriend, bool IsBlocked) item) =>
+        new(item.Player.Id, item.Player.Name, item.Player.AvatarId, item.Player.BackgroundId, item.IsFriend, item.IsBlocked);
 }

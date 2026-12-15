@@ -11,8 +11,6 @@ public enum ChatRoomType
 }
 
 // A direct message room has PlayerId1 and PlayerId2 (PlayerId1 is the smaller ID); a group room has GroupId.
-// DeactivatedAt is set while the two players of a direct room block each other: the history stays readable
-// but nobody can post.
 public class ChatRoom 
 {
     public Guid Id { get; set; }
@@ -35,5 +33,20 @@ public class ChatRoom
     public long LastMessageMutationSeqId { get; set; }
     public long LastReactionMutationSeqId { get; set; }
     public long LastMessageSeqId { get; set; } = 0;
+    // Blocking a direct chat disables writes but preserves access to history.
     public DateTime? DeactivatedAt { get; set; }
+    // A deleted room retains its history but is no longer visible to players.
+    public DateTime? DeletedAt { get; set; }
+}
+
+public class ChatRoomMemberLastSeen
+{
+    public Guid RoomId { get; set; }
+    public ChatRoom ChatRoom { get; set; } = null!;
+    
+    public Guid PlayerId { get; set; }
+    public Player Player { get; set; } = null!;
+    
+    public DateTime LastSeenAt { get; set; } = DateTime.UtcNow;
+    public long LastSeenMessageSeqId { get; set; } = 0;
 }

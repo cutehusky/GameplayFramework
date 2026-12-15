@@ -9,30 +9,32 @@ import "google/protobuf/empty.proto";
 // Mirrors REST /players. Requires "authorization: Bearer <GoTrue access token>".
 service Players {
   // POST /players/initial: creates the gameplay profile on first call; idempotent afterwards.
-  rpc InitializePlayer (InitializePlayerRequest) returns (PlayerReply);
-  // GET /players/me: NOT_FOUND until InitializePlayer has been called.
-  rpc GetMe (GetMeRequest) returns (PlayerReply);
-  // PATCH /players/me: changes the caller's name, avatar and/or profile background; unset fields stay as they are.
+  rpc InitializePlayer (InitializePlayerRequest) returns (PlayerProfileReply);
+  // GET /players/me/profile: NOT_FOUND until InitializePlayer has been called.
+  rpc GetMyProfile (GetMyProfileRequest) returns (PlayerProfileReply);
+  // PATCH /players/me/profile: changes the caller's name, avatar and/or profile background; unset fields stay as they are.
   // INVALID_ARGUMENT when IUserProfilePolicy rejects a value, PERMISSION_DENIED when banned.
-  rpc UpdateMe (UpdateMeRequest) returns (google.protobuf.Empty);
+  rpc UpdateMyProfile (UpdateMyProfileRequest) returns (google.protobuf.Empty);
   // GET /players/me/settings: reads the signed-in player's settings.
   rpc GetMySettings (GetMySettingsRequest) returns (PlayerSettingsReply);
   // PATCH /players/me/settings: updates only the settings supplied by the caller.
   rpc UpdateMySettings (UpdateMySettingsRequest) returns (google.protobuf.Empty);
   // GET /players/appearances: the avatars and backgrounds the caller may pick, the defaults and name limits.
   rpc GetAppearances (GetAppearancesRequest) returns (AppearancesReply);
-  // GET /players/{playerId}: another player's public profile. NOT_FOUND for an unknown player.
-  rpc GetPlayer (GetPlayerRequest) returns (PlayerReply);
+  // GET /players/{playerId}/profile: another player's public profile. NOT_FOUND for an unknown player.
+  rpc GetPlayerProfile (GetPlayerProfileRequest) returns (PlayerProfileReply);
+  // POST /players/batch. Returns active players once each, including blocked players.
+  rpc GetPlayers (GetPlayersRequest) returns (GetPlayersReply);
   // GET /players?q=: name terms or fragments (at least 2 characters) or a player ID.
-  // Results exclude the caller and players blocked either way.
+  // Results exclude the caller and flag blocks in either direction.
   rpc SearchPlayers (SearchPlayersRequest) returns (PlayerSearchList);
 }
 
 message InitializePlayerRequest {}
 
-message GetMeRequest {}
+message GetMyProfileRequest {}
 
-message UpdateMeRequest {
+message UpdateMyProfileRequest {
   optional string name = 1;
   optional string avatar_id = 2;
   optional string background_id = 3;
@@ -67,8 +69,17 @@ message AppearancesReply {
   int32 name_max_length = 6;
 }
 
-message GetPlayerRequest {
+message GetPlayerProfileRequest {
   string player_id = 1;
+}
+
+message GetPlayersRequest {
+  // Between 1 and 100 gameplay player IDs.
+  repeated string player_ids = 1;
+}
+
+message GetPlayersReply {
+  repeated PlayerSearchResult players = 1;
 }
 
 message SearchPlayersRequest {
@@ -86,9 +97,11 @@ enum PlayerStatusFilter {
 }
 
 message PlayerSearchResult {
-  PlayerReply player = 1;
+  PlayerProfileReply player = 1;
   // Whether the caller and this player are friends.
   bool is_friend = 2;
+  // True when either player has blocked the other.
+  bool is_blocked = 3;
 }
 
 message PlayerSearchList {
@@ -97,7 +110,7 @@ message PlayerSearchList {
   string next_cursor = 2;
 }
 
-message PlayerReply {
+message PlayerProfileReply {
   // Player.Id: the gameplay ID used by tickets, rosters and connection tokens (not the auth subject).
   string id = 1;
   string name = 2;

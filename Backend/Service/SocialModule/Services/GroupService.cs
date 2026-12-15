@@ -1,4 +1,6 @@
 ﻿using System.Linq.Expressions;
+using LinqToDB;
+using LinqToDB.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
@@ -76,12 +78,19 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             Role = policy.OwnerRole,
             JoinedAt = now,
         });
+        var chatRoomLastSeen = new ChatRoomMemberLastSeen
+        {
+            RoomId = chatRoom.Id,
+            PlayerId = playerId,
+            LastSeenAt = now,
+        };
         db.Groups.Add(group);
         db.ChatRooms.Add(chatRoom);
+        db.ChatRoomMemberLastSeens.Add(chatRoomLastSeen);
         await db.SaveChangesAsync(token);
         var notice = await InsertMembershipNoticeAsync(group.Id, playerId, " joined the group.", token);
         await transaction.CommitAsync(token);
-        await PublishMembershipNoticeAsync(notice, group.Id, playerId, ChatRoomSignal.MemberJoined);
+        await PublishMembershipNoticeAsync(notice, group.Id, [playerId], MembershipAction.Join);
         return group.Id;
     }
 
@@ -251,23 +260,25 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
         }, token);
     }
 
-    // Owner only. Removes the group with its members, invitations and join requests.
+    // Soft-delete the group and its room together, keeping history while revoking every membership.
     public async Task DeleteGroupAsync(Guid playerId, Guid groupId, CancellationToken token)
     {
+        Message? notice = null;
+        IReadOnlyCollection<Guid> memberIds = [];
         await InGroupTransactionAsync(groupId, async () =>
         {
             await RequireAllowedAsync(groupId, playerId, GroupAction.DeleteGroup, "You can't delete this group.", token);
-            var roomId = await FindGroupChatRoomIdAsync(groupId, token);
-            var memberIds = await db.GroupMembers.Where(m => m.GroupId == groupId)
+            memberIds = await db.GroupMembers.Where(m => m.GroupId == groupId)
                 .Select(m => m.PlayerId).ToListAsync(token);
             await db.GroupInvitations.Where(i => i.GroupId == groupId).ExecuteDeleteAsync(token);
             await db.GroupJoinRequests.Where(r => r.GroupId == groupId).ExecuteDeleteAsync(token);
             await db.GroupMembers.Where(m => m.GroupId == groupId).ExecuteDeleteAsync(token);
-            // The group's chat room and its messages go with it (cascade): without members nobody could read them.
-            await db.Groups.Where(g => g.Id == groupId).ExecuteDeleteAsync(token);
-            if (roomId is { } chatRoomId)
-                await membershipCache.InvalidateAsync(chatRoomId, memberIds, token);
+            var deletedAt = DateTime.UtcNow;
+            await db.Groups.Where(g => g.Id == groupId)
+                .ExecuteUpdateAsync(set => set.SetProperty(g => g.DeletedAt, deletedAt), token);
+            notice = await InsertSystemNoticeAsync(groupId, "Group deleted.", token, deletedAt);
         }, token);
+        await PublishMembershipNoticeAsync(notice, groupId, memberIds, MembershipAction.DeleteGroup);
     }
 
     // ---- Members ----
@@ -376,8 +387,8 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
                 throw new GroupException(409, "The owner can't leave. Transfer ownership or delete the group.");
             db.GroupMembers.Remove(member);
             notice = await InsertMembershipNoticeAsync(groupId, playerId, " left the group.", token);
-        }, token, () => InvalidateGroupChatMemberAsync(groupId, playerId, token));
-        await PublishMembershipNoticeAsync(notice, groupId, playerId, ChatRoomSignal.MemberLeft);
+        }, token);
+        await PublishMembershipNoticeAsync(notice, groupId, [playerId], MembershipAction.Leave);
     }
 
     // Owner can remove anyone else; an admin can remove members only.
@@ -396,8 +407,8 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
                 throw new GroupException(403, "You can't remove this member.");
             db.GroupMembers.Remove(member);
             notice = await InsertMembershipNoticeAsync(groupId, memberId, " was removed from the group.", token);
-        }, token, () => InvalidateGroupChatMemberAsync(groupId, memberId, token));
-        await PublishMembershipNoticeAsync(notice, groupId, memberId, ChatRoomSignal.MemberLeft);
+        }, token);
+        await PublishMembershipNoticeAsync(notice, groupId, [memberId], MembershipAction.Leave);
     }
 
     // Owner only: makes a member an Admin or a Member.
@@ -551,7 +562,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             await AddMemberAsync(groupId, playerId, invitation.Role, token);
             notice = await InsertMembershipNoticeAsync(groupId, playerId, " joined the group.", token);
         }, token);
-        await PublishMembershipNoticeAsync(notice, groupId, playerId, ChatRoomSignal.MemberJoined);
+        await PublishMembershipNoticeAsync(notice, groupId, [playerId], MembershipAction.Join);
     }
 
     public async Task RejectInvitationAsync(Guid playerId, Guid invitationId, CancellationToken token)
@@ -677,7 +688,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             await AddMemberAsync(groupId, request.RequesterId, policy.MemberRole, token);
             notice = await InsertMembershipNoticeAsync(groupId, request.RequesterId, " joined the group.", token);
         }, token);
-        await PublishMembershipNoticeAsync(notice, groupId, requesterId, ChatRoomSignal.MemberJoined);
+        await PublishMembershipNoticeAsync(notice, groupId, [requesterId], MembershipAction.Join);
     }
 
     public async Task RejectJoinRequestAsync(Guid playerId, Guid requestId, CancellationToken token)
@@ -704,8 +715,7 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
     // ---- Helpers ----
 
     // Runs a change to one group: transaction, group lock, the change, save, commit.
-    private async Task InGroupTransactionAsync(Guid groupId, Func<Task> change, CancellationToken token,
-        Func<Task>? beforeCommit = null)
+    private async Task InGroupTransactionAsync(Guid groupId, Func<Task> change, CancellationToken token)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(token);
         await DbLock.WithLockAsync(db, $"group_{groupId:D}", token);
@@ -719,33 +729,24 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             // Only reachable if a check above was bypassed; the locks make these races impossible otherwise.
             throw new GroupException(409, "The group changed meanwhile. Try again.");
         }
-        // Delete membership cache entries while PostgreSQL still holds the deleted member rows locked.
-        if (beforeCommit is not null)
-            await beforeCommit();
         await transaction.CommitAsync(token);
     }
 
-    private Task<Guid?> FindGroupChatRoomIdAsync(Guid groupId, CancellationToken token) => db.ChatRooms
-        .Where(room => room.GroupId == groupId)
-        .Select(room => (Guid?)room.Id)
-        .SingleOrDefaultAsync(token);
-
-    private async Task InvalidateGroupChatMemberAsync(Guid groupId, Guid playerId, CancellationToken token)
-    {
-        if (await FindGroupChatRoomIdAsync(groupId, token) is { } roomId)
-            await membershipCache.InvalidateAsync(roomId, [playerId], token);
-    }
+    private Task<Message?> InsertMembershipNoticeAsync(Guid groupId, Guid playerId, string suffix,
+        CancellationToken token) => InsertSystemNoticeAsync(groupId, $"<player id=\"{playerId:D}\"/>{suffix}", token);
 
     // Allocate the system message's sequence under the same room row lock used by user sends.
-    private async Task<Message?> InsertMembershipNoticeAsync(Guid groupId, Guid playerId, string suffix,
-        CancellationToken token)
+    private async Task<Message?> InsertSystemNoticeAsync(Guid groupId, string content, CancellationToken token,
+        DateTime? deletedAt = null)
     {
         var messages = await db.Messages.FromSqlRaw($$"""
             WITH updated_room AS (
                 UPDATE "{{nameof(AppDbContext.ChatRooms)}}"
                 SET "{{nameof(ChatRoom.LastMessageSeqId)}}" = "{{nameof(ChatRoom.LastMessageSeqId)}}" + 1,
-                    "{{nameof(ChatRoom.LastActivityAt)}}" = GREATEST("{{nameof(ChatRoom.LastActivityAt)}}", clock_timestamp())
+                    "{{nameof(ChatRoom.LastActivityAt)}}" = GREATEST("{{nameof(ChatRoom.LastActivityAt)}}", clock_timestamp()),
+                    "{{nameof(ChatRoom.DeletedAt)}}" = {3}::timestamptz
                 WHERE "{{nameof(ChatRoom.GroupId)}}" = {0}
+                  AND "{{nameof(ChatRoom.DeletedAt)}}" IS NULL
                 RETURNING "{{nameof(ChatRoom.Id)}}", "{{nameof(ChatRoom.LastMessageSeqId)}}", "{{nameof(ChatRoom.LastActivityAt)}}"
             )
             INSERT INTO "{{nameof(AppDbContext.Messages)}}" (
@@ -753,30 +754,55 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
                 "{{nameof(Message.ContentType)}}", "{{nameof(Message.Content)}}", "{{nameof(Message.Timestamp)}}"
             )
             SELECT {1}, r."{{nameof(ChatRoom.Id)}}", r."{{nameof(ChatRoom.LastMessageSeqId)}}", {{(int)MessageType.System}},
-                   {{(int)MessageContentType.Text}}, COALESCE((
-                       SELECT p."{{nameof(Player.Name)}}" FROM "{{nameof(AppDbContext.Players)}}" p
-                       WHERE p."{{nameof(Player.Id)}}" = {2}
-                   ), 'A player') || {3}, r."{{nameof(ChatRoom.LastActivityAt)}}"
+                   {{(int)MessageContentType.Text}}, {2}, r."{{nameof(ChatRoom.LastActivityAt)}}"
             FROM updated_room r
             RETURNING *
-            """, groupId, Guid.CreateVersion7(), playerId, suffix).AsNoTracking().ToListAsync(token);
+            """, groupId, Guid.CreateVersion7(), content, (object?)deletedAt ?? DBNull.Value).AsNoTracking().ToListAsync(token);
         return messages.SingleOrDefault();
     }
 
-    private async Task PublishMembershipNoticeAsync(Message? notice, Guid groupId, Guid playerId, string kind)
+    private enum MembershipAction { Join, Leave, DeleteGroup }
+
+    // The change has committed. Finish cache invalidation and publication even if the caller disconnects.
+    private async Task PublishMembershipNoticeAsync(Message? notice, Guid groupId,
+        IReadOnlyCollection<Guid> memberIds, MembershipAction action)
     {
         if (notice?.RoomId is not { } roomId)
             return;
 
-        if (kind == ChatRoomSignal.MemberJoined)
-            await membershipCache.InvalidateDenialAsync(roomId, playerId);
-        var membershipEvent = new ChatRoomSignal(kind, null, notice.SeqId, playerId, groupId);
-        await recentMessageCache.AddAsync(roomId, notice, membershipEvent);
+        var deletion = action == MembershipAction.DeleteGroup ? ChatMessageSnapshot.From(roomId, notice) : null;
+        try
+        {
+            if (action == MembershipAction.Join)
+                await membershipCache.AddRoomAsync(roomId, memberIds.Single(), groupId);
+            else
+                await membershipCache.RemoveAccessAsync(roomId, memberIds, groupId, deletion, CancellationToken.None);
+        }
+        finally
+        {
+            await recentMessageCache.AddAsync(roomId, notice);
+        }
     }
 
     private static bool IsUniqueViolation(DbUpdateException exception) =>
         exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
 
+    private class GroupAndLastMessageSeq
+    {
+        public Guid Id { get; set; }
+        public long LastMessageSeqId { get; set; }
+    }
+    
+    private async Task<GroupAndLastMessageSeq> GetGroupRoomIdAsync(Guid groupId, CancellationToken token) =>
+        await db.ChatRooms.AsNoTracking()
+            .Where(r => r.GroupId == groupId && r.DeletedAt == null)
+            .Select(r => new GroupAndLastMessageSeq
+            {
+                Id = r.Id, 
+                LastMessageSeqId = r.LastMessageSeqId
+            })
+            .FirstAsync(token);
+    
     // Adds the member and closes their other pending invitations and join requests to this group.
     private async Task AddMemberAsync(Guid groupId, Guid playerId, string role, CancellationToken token)
     {
@@ -792,6 +818,22 @@ public class GroupService(IPlayerRepository playerRepo, AppDbContext db, IGroupP
             .Where(r => r.GroupId == groupId && r.RequesterId == playerId &&
                         r.AcceptedAt == null && r.RejectedAt == null && r.CancelledAt == null)
             .ExecuteUpdateAsync(set => set.SetProperty(r => r.CancelledAt, now), token);
+        await db.SaveChangesAsync(token);
+        var groupIdAndLastMessageSeq = await GetGroupRoomIdAsync(groupId, token);
+        await db.ChatRoomMemberLastSeens.ToLinqToDBTable().InsertOrUpdateAsync(
+            () => new ChatRoomMemberLastSeen
+            {
+                RoomId = groupIdAndLastMessageSeq.Id,
+                PlayerId = playerId,
+                LastSeenMessageSeqId = groupIdAndLastMessageSeq.LastMessageSeqId,
+                LastSeenAt = now
+            },
+            seen => new ChatRoomMemberLastSeen
+            {
+                LastSeenMessageSeqId = groupIdAndLastMessageSeq.LastMessageSeqId,
+                LastSeenAt = now
+            },
+            token: token);
     }
 
     private Task<GroupMember?> FindMemberAsync(Guid groupId, Guid playerId, CancellationToken token) =>

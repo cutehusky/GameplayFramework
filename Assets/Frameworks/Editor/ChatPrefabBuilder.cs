@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Frameworks.Scripts.Core.Chat;
+using Frameworks.Scripts.Core.Profile;
 using Frameworks.Scripts.Core.Social;
 using Frameworks.Scripts.Core.UI;
 using Frameworks.Scripts.UI;
@@ -173,6 +174,8 @@ namespace Frameworks.Editor
         // The action button becomes Edit, plus a copy for Delete; the message text wraps over several lines.
         private static void SetUpMessageRow(GameObject root, SerializedObject row, Button actionButton)
         {
+            row.FindProperty("catalog").objectReferenceValue = AssetDatabase.LoadAssetAtPath<PlayerAppearanceCatalog>(
+                "Assets/Frameworks/Prefabs/Profile/PlayerAppearanceCatalog.asset");
             if (actionButton != null)
             {
                 actionButton.gameObject.name = "EditButton";

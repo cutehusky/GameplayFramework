@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Linq;
 using Frameworks.Scripts.Core.Social;
+using Frameworks.Scripts.Core.Profile;
 using Frameworks.Scripts.UI;
 using TMPro;
 using UnityEngine.EventSystems;
@@ -17,11 +18,17 @@ namespace Frameworks.Scripts.Core.Chat
         [SerializeField] private Button editButton;
         [SerializeField] private Button deleteButton;
 
+        [SerializeField] private PlayerAppearanceCatalog catalog;
+        private Image _portrait;
+        private TMP_Text _initial;
+        private Button _nameButton;
+        private Button _noticeButton;
         private HorizontalLayoutGroup _row;
         private Image _highlight;
         private TMP_Text _title;
         private RectTransform _trigger;
         private GameObject _popup;
+        private string _menuPlayerId;
         private bool _hovered;
         private bool _hasActions;
         private const int DividerHeight = 48;
@@ -104,7 +111,18 @@ namespace Frameworks.Scripts.Core.Chat
             var avatar = transform.Find("Avatar");
             var text = transform.Find("Text");
             _title = text.Find("Title").GetComponent<TMP_Text>();
-            _title.alignment = text.Find("Detail").GetComponent<TMP_Text>().alignment = TextAlignmentOptions.TopLeft;
+            var detail = text.Find("Detail").GetComponent<TMP_Text>();
+            _title.alignment = detail.alignment = TextAlignmentOptions.TopLeft;
+            _nameButton = MakeClickable(_title);
+            _noticeButton = MakeClickable(detail);
+            _initial = avatar.GetComponentInChildren<TMP_Text>(true);
+            _portrait = CreatePart("Portrait", avatar).AddComponent<Image>();
+            _portrait.raycastTarget = false;
+            _portrait.preserveAspect = true;
+            _portrait.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+            _portrait.rectTransform.anchorMin = Vector2.zero;
+            _portrait.rectTransform.anchorMax = Vector2.one;
+            _portrait.rectTransform.sizeDelta = Vector2.zero;
             // Only the available area takes 80%. Its child stops at its natural width.
             var area = CreatePart("Bubble area", transform);
             var size = area.AddComponent<LayoutElement>();
@@ -146,6 +164,14 @@ namespace Frameworks.Scripts.Core.Chat
             editButton.SetText("•••");
             editButton.GetComponentInChildren<TMP_Text>().alignment = TextAlignmentOptions.Center;
             editButton.gameObject.SetActive(false);
+        }
+
+        private static Button MakeClickable(TMP_Text label)
+        {
+            var button = label.gameObject.AddComponent<Button>();
+            button.transition = Selectable.Transition.None;
+            button.targetGraphic = label;
+            return button;
         }
 
         private static GameObject CreatePart(string name, Transform parent)
@@ -207,7 +233,8 @@ namespace Frameworks.Scripts.Core.Chat
 
         public void SetSender(bool mine, string copyText, Action profile, Action reply, Action edit, Action delete, Action report)
         {
-            CloseMenu();
+            if (_menuPlayerId == null)
+                CloseMenu();
             _hasActions = !string.IsNullOrEmpty(copyText) || profile != null || reply != null || edit != null || delete != null || report != null;
             editButton.onClick.AddListener(() => OpenMenu(copyText, profile, reply, edit, delete, report));
             UpdateTrigger();
@@ -241,6 +268,7 @@ namespace Frameworks.Scripts.Core.Chat
 
         private void CloseMenu()
         {
+            _menuPlayerId = null;
             if (_popup != null)
             {
                 _popup.SetActive(false);
@@ -258,6 +286,75 @@ namespace Frameworks.Scripts.Core.Chat
                 return;
             }
 
+            var panel = CreateMenu();
+            if (_changeReaction != null && _reactions != null)
+            {
+                foreach (var emoji in QuickReactions)
+                {
+                    var mine = _reactions.Any(r => r.Reaction == emoji && ChatRoomPageViewModel.IsMyReaction(r));
+                    AddItem(panel, (mine ? "Remove " : "Add ") + ReactionName(emoji), () => _changeReaction(emoji, !mine));
+                }
+            }
+            if (reply != null)
+                AddItem(panel, "Reply", reply);
+            if (!string.IsNullOrEmpty(copyText))
+                AddItem(panel, "Copy", () => GUIUtility.systemCopyBuffer = copyText);
+            if (profile != null)
+                AddItem(panel, "View profile", profile);
+            if (edit != null)
+                AddItem(panel, "Edit", edit);
+            if (delete != null)
+            {
+                var remove = AddItem(panel, "Delete", null);
+                remove.GetComponentInChildren<TMP_Text>().color = new Color32(255, 141, 141, 255);
+                UIUtil.OnConfirmedClick(remove, () => { CloseMenu(); delete(); }, remove, "Tap again");
+            }
+
+            if (report != null)
+                AddItem(panel, "Report message", report).GetComponentInChildren<TMP_Text>().color = new Color32(255, 141, 141, 255);
+
+            PositionMenu(panel, _trigger);
+        }
+
+        public void SetPlayer(string playerId, string avatarId, bool notice, Action profile, Action direct, Action addFriend, Action block)
+        {
+            if (_menuPlayerId != null && _menuPlayerId != playerId)
+                CloseMenu();
+            _portrait.sprite = catalog != null && !string.IsNullOrEmpty(avatarId) ? catalog.Avatar(avatarId)?.sprite : null;
+            _portrait.enabled = _portrait.sprite != null;
+            _initial.gameObject.SetActive(!_portrait.enabled);
+            _nameButton.targetGraphic.raycastTarget = profile != null;
+            _noticeButton.targetGraphic.raycastTarget = profile != null && notice;
+            if (profile == null)
+                return;
+
+            OnAvatarClick(() => ShowPlayerMenu((RectTransform)_portrait.transform.parent));
+            _nameButton.onClick.AddListener(() => ShowPlayerMenu(_title.rectTransform));
+            if (notice)
+                _noticeButton.onClick.AddListener(() => ShowPlayerMenu((RectTransform)_noticeButton.transform));
+
+            void ShowPlayerMenu(RectTransform anchor)
+            {
+                CloseMenu();
+                _menuPlayerId = playerId;
+                var panel = CreateMenu();
+                AddItem(panel, "Open profile", profile);
+                if (direct != null)
+                    AddItem(panel, "Direct message", direct);
+                if (addFriend != null)
+                    AddItem(panel, "Add friend", addFriend);
+                if (block != null)
+                {
+                    var button = AddItem(panel, "Block", null);
+                    button.GetComponentInChildren<TMP_Text>().color = new Color32(255, 141, 141, 255);
+                    UIUtil.OnConfirmedClick(button, () => { CloseMenu(); block(); }, button, "Tap again");
+                }
+                PositionMenu(panel, anchor);
+            }
+        }
+
+        private GameObject CreateMenu()
+        {
             // Render outside the flipped, masked scroll view. A click elsewhere dismisses the menu.
             var canvas = (RectTransform)GetComponentInParent<Canvas>().rootCanvas.transform;
             _popup = CreatePart("Dismiss message menu", canvas);
@@ -275,47 +372,27 @@ namespace Frameworks.Scripts.Core.Chat
             layout.padding = new RectOffset(5, 5, 5, 5);
             layout.spacing = 2;
 
-            Button AddItem(string label, Action action)
-            {
-                var item = Instantiate(deleteButton, panel.transform);
-                item.name = label;
-                item.SetText(label);
-                item.GetComponentInChildren<TMP_Text>(true).alignment = TextAlignmentOptions.MidlineLeft;
-                if (action != null)
-                    item.onClick.AddListener(() => { CloseMenu(); action(); });
-                item.gameObject.SetActive(true);
-                return item;
-            }
+            return panel;
+        }
 
-            if (_changeReaction != null && _reactions != null)
-            {
-                foreach (var emoji in QuickReactions)
-                {
-                    var mine = _reactions.Any(r => r.Reaction == emoji && ChatRoomPageViewModel.IsMyReaction(r));
-                    AddItem((mine ? "Remove " : "Add ") + ReactionName(emoji), () => _changeReaction(emoji, !mine));
-                }
-            }
-            if (reply != null)
-                AddItem("Reply", reply);
-            if (!string.IsNullOrEmpty(copyText))
-                AddItem("Copy", () => GUIUtility.systemCopyBuffer = copyText);
-            if (profile != null)
-                AddItem("View profile", profile);
-            if (edit != null)
-                AddItem("Edit", edit);
-            if (delete != null)
-            {
-                var remove = AddItem("Delete", null);
-                remove.GetComponentInChildren<TMP_Text>().color = new Color32(255, 141, 141, 255);
-                UIUtil.OnConfirmedClick(remove, () => { CloseMenu(); delete(); }, remove, "Tap again");
-            }
+        private Button AddItem(GameObject panel, string label, Action action)
+        {
+            var item = Instantiate(deleteButton, panel.transform);
+            item.name = label;
+            item.SetText(label);
+            item.GetComponentInChildren<TMP_Text>(true).alignment = TextAlignmentOptions.MidlineLeft;
+            if (action != null)
+                item.onClick.AddListener(() => { CloseMenu(); action(); });
+            item.gameObject.SetActive(true);
+            return item;
+        }
 
-            if (report != null)
-                AddItem("Report message", report).GetComponentInChildren<TMP_Text>().color = new Color32(255, 141, 141, 255);
-
+        private static void PositionMenu(GameObject panel, RectTransform anchor)
+        {
+            var overlay = (RectTransform)panel.transform.parent;
             var rect = (RectTransform)panel.transform;
             var bounds = overlay.rect;
-            var point = overlay.InverseTransformPoint(_trigger.TransformPoint(_trigger.rect.center));
+            var point = overlay.InverseTransformPoint(anchor.TransformPoint(anchor.rect.center));
             var width = Mathf.Min(184, bounds.width);
             var height = 8 + panel.transform.childCount * 36;
             rect.sizeDelta = new Vector2(width, height);

@@ -10,6 +10,7 @@ public record CreateDirectRoomBody(Guid PlayerId);
 // ContentType: text (default). Content: 1-1024 characters.
 public record SendMessageBody(string Content, string? ContentType, Guid? ReplyToMsgId = null);
 
+public record SetSeenBody(long SeqId);
 public record GetMessagesBody(List<Guid>? MessageIds);
 
 public record ReactionBody(string Reaction);

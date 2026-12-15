@@ -7,7 +7,10 @@ namespace GrcpAPI.Players.Views;
 // Maps players to the reply messages of players.proto (Dtos/players.proto).
 internal static class PlayerViews
 {
-    public static PlayerReply ToReply(this PlayerProfileView playerProfile) => new()
+    public static PlayerSearchResult ToSearchResult(this (PlayerProfileView Player, bool IsFriend, bool IsBlocked) item) =>
+        new() { Player = item.Player.ToReply(), IsFriend = item.IsFriend, IsBlocked = item.IsBlocked };
+
+    public static PlayerProfileReply ToReply(this PlayerProfileView playerProfile) => new()
     {
         Id = playerProfile.Id.ToString("D"),
         Name = playerProfile.Name,

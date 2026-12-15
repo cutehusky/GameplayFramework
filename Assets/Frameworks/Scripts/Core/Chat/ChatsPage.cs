@@ -20,8 +20,6 @@ namespace Frameworks.Scripts.Core.Chat
         [SerializeField] private TMP_Text emptyLabel;
         [SerializeField] private ChatRoomRow rowPrefab;
 
-        private bool _wasOnTop = true;
-
         protected override void BindPage()
         {
             ViewModel.Rooms.Items.Subscribe(_ => Render()).AddTo(this);
@@ -37,16 +35,6 @@ namespace Frameworks.Scripts.Core.Chat
             refreshButton.OnClickAsObservable().Subscribe(_ => ViewModel.RefreshAsync().Forget()).AddTo(this);
         }
 
-        // Pages under the top one stay enabled, so reload when a chat opened from here is closed: its last
-        // message and order have likely changed.
-        private void LateUpdate()
-        {
-            var onTop = UIManager.Instance.GetTopPage() == gameObject;
-            if (onTop && !_wasOnTop)
-                ViewModel.RefreshAsync().Forget();
-            _wasOnTop = onTop;
-        }
-
         private void Render()
         {
             SetEmpty(emptyLabel, ViewModel.Rooms.Items.CurrentValue.Count == 0);
@@ -55,7 +43,9 @@ namespace Frameworks.Scripts.Core.Chat
                 row.BeginBind();
                 var name = string.IsNullOrEmpty(room.Name) ? (room.IsDirect ? "Direct chat" : "Group chat") : room.Name;
                 var kind = room.IsDirect ? string.Empty : "  <size=80%><alpha=#88>GROUP</size>";
-                row.SetContent(name, UIUtil.EscapeRichText(name) + kind, ChatsPageViewModel.Preview(room));
+                var count = ChatService.Instance.UnreadCount(room);
+                var unread = count > 0 ? $"<color=#89E4CB><b>{count}</b></color>  " : "";
+                row.SetContent(name, unread + UIUtil.EscapeRichText(name) + kind, ChatsPageViewModel.Preview(room));
                 row.SetInteractable(!ViewModel.IsBusy.CurrentValue);
                 if (row.OpenButton != null)
                     row.OpenButton.onClick.AddListener(() => ViewModel.OpenRoom(room));

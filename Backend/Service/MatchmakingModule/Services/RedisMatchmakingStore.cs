@@ -17,6 +17,8 @@ public sealed class RedisMatchmakingStore(IDatabase redis) : IMatchmakingStore
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private const string EnqueueScript = """
+        -- KEYS: [1] ticket, [2] queue (sorted set)
+        -- ARGV: [1] ticket ID, [2] ticket JSON, [3] ticket lifetime (ms)
         if redis.call('EXISTS', KEYS[1]) ~= 0 then return 0 end
         redis.call('ZSCORE', KEYS[2], ARGV[1])
 
@@ -32,6 +34,8 @@ public sealed class RedisMatchmakingStore(IDatabase redis) : IMatchmakingStore
         """;
 
     private const string ReadCandidatesScript = """
+        -- KEYS: [1] queue (sorted set), [2..] candidate ticket keys
+        -- ARGV: [1] queue ID, [2..] ticket IDs in candidate key order
         local candidates = {}
         local stale = {}
         for i = 2, #KEYS do
@@ -49,6 +53,9 @@ public sealed class RedisMatchmakingStore(IDatabase redis) : IMatchmakingStore
         """;
 
     private const string GroupScript = """
+        -- KEYS: [1] queue, [2] match, [3] roster set, [4] confirmation deadlines, [5..] roster ticket keys
+        -- ARGV: [1] match ID, [2] queue ID, [3] confirmation timeout (ms), [4] ticket TTL (ms)
+        --       [5] match JSON, [6..] ticket IDs matching KEYS[5..]
         if redis.call('EXISTS', KEYS[2], KEYS[3]) ~= 0
             or redis.call('ZSCORE', KEYS[4], ARGV[1]) then return 0 end
 
@@ -89,6 +96,10 @@ public sealed class RedisMatchmakingStore(IDatabase redis) : IMatchmakingStore
         """;
 
     private const string ConfirmTicketScript = """
+        -- KEYS: [1] ticket, [2] match, [3] roster set, [4] confirmation deadlines
+        --       [5] start queue, [6] start deadlines, [7..] roster ticket keys
+        -- ARGV: [1] ticket ID, [2] player ID, [3] queue ID, [4] match ID
+        --       [5] allocation timeout (ms), [6] ticket TTL (ms), [7..] ticket IDs matching KEYS[7..]
         local payload = redis.call('GET', KEYS[1])
         if not payload then return 0 end
         local ticket = cjson.decode(payload)
@@ -148,6 +159,10 @@ public sealed class RedisMatchmakingStore(IDatabase redis) : IMatchmakingStore
         """;
 
     private const string CancelTicketScript = """
+        -- KEYS: [1] ticket, [2] queue if enqueued or match if matched
+        --       Matched only: [3] roster set, [4] confirmation deadlines, [5..] roster ticket keys
+        -- ARGV: [1] ticket ID, [2] player ID, [3] queue ID
+        --       Matched only: [4] match ID, [5..] ticket IDs matching KEYS[5..]
         local payload = redis.call('GET', KEYS[1])
         if not payload then return 0 end
         local ticket = cjson.decode(payload)
@@ -206,12 +221,16 @@ public sealed class RedisMatchmakingStore(IDatabase redis) : IMatchmakingStore
         """;
 
     private const string PeekDueConfirmationDeadlinesScript = """
+        -- KEYS: [1] confirmation deadlines (sorted set)
+        -- ARGV: [1] maximum number of due matches
         local time = redis.call('TIME')
         local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
         return redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now, 'LIMIT', 0, ARGV[1])
         """;
 
     private const string CancelExpiredConfirmationScript = """
+        -- KEYS: [1] confirmation deadlines, [2] match, [3] roster set, [4..] roster ticket keys
+        -- ARGV: [1] match ID, [2..] ticket IDs matching KEYS[4..]
         local score = redis.call('ZSCORE', KEYS[1], ARGV[1])
         if not score then return 0 end
 
@@ -259,6 +278,8 @@ public sealed class RedisMatchmakingStore(IDatabase redis) : IMatchmakingStore
         """;
 
     private const string SetGameServerEndpointOnceLua = """
+        -- KEYS: none
+        -- ARGV: none directly. The caller passes the match, address and port to setGameServerEndpointOnce.
         local function setGameServerEndpointOnce(match, address, port)
             if (match.gameServerIp == nil or match.gameServerIp == cjson.null)
                 and type(address) == 'string' and address ~= '' then
@@ -272,6 +293,8 @@ public sealed class RedisMatchmakingStore(IDatabase redis) : IMatchmakingStore
         """ + "\n";
 
     private const string PublishStartingMatchScript = SetGameServerEndpointOnceLua + """
+        -- KEYS: [1] match, [2] start queue
+        -- ARGV: [1] match ID, [2] server address, [3] port, [4] start deadline (Unix ms), [5] join deadline (Unix ms)
         -- starting-deadlines already holds this match from the confirm script; publish only clears the to-do entry.
         local payload = redis.call('GET', KEYS[1])
         if not payload then
@@ -297,17 +320,23 @@ public sealed class RedisMatchmakingStore(IDatabase redis) : IMatchmakingStore
         """;
 
     private const string RemoveStaleStartEntryScript = """
+        -- KEYS: [1] start queue
+        -- ARGV: [1] match ID to remove
         return redis.call('ZREM', KEYS[1], ARGV[1])
         """;
 
     // Ready and Starting matches: both are added to starting-deadlines when the match becomes Ready.
     private const string PeekDueStartDeadlinesScript = """
+        -- KEYS: [1] start deadlines (sorted set)
+        -- ARGV: [1] maximum number of due matches
         local time = redis.call('TIME')
         local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
         return redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now, 'LIMIT', 0, ARGV[1])
         """;
 
     private const string SyncStartMatchScript = SetGameServerEndpointOnceLua + """
+        -- KEYS: [1] start queue, [2] start deadlines, [3] match, [4] roster set, [5..] optional roster ticket keys
+        -- ARGV: [1] match ID, [2] persisted snapshot JSON or empty, [3..] ticket IDs matching KEYS[5..]
         local id = ARGV[1]
         local readyScore = tonumber(redis.call('ZSCORE', KEYS[1], id) or '')
         local startingScore = tonumber(redis.call('ZSCORE', KEYS[2], id) or '')

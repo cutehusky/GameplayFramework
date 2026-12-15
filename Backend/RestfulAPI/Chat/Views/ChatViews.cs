@@ -36,7 +36,9 @@ public sealed record ChatRoomView(
     bool Active,
     long CreatedAt,
     long LastActivityAt,
-    ChatMessageView? LastMessage);
+    ChatMessageView? LastMessage,
+    long LastMessageSeqId,
+    long LastSeenMessageSeqId);
 
 internal static class ChatViews
 {
@@ -63,7 +65,7 @@ internal static class ChatViews
         if (room.Type == ChatRoomType.Group)
             return new ChatRoomView(room.Id, "group", room.Group?.Name ?? string.Empty, null, room.GroupId,
                 room.DeactivatedAt is null, UnixMs(room.CreatedAt), UnixMs(room.LastActivityAt),
-                summary.LastMessage?.ToView());
+                summary.LastMessage?.ToView(), room.LastMessageSeqId, summary.LastSeenMessageSeqId);
 
         var peerIsSecond = room.PlayerId1 == viewer;
         var peer = peerIsSecond ? room.Player2 : room.Player1;
@@ -72,6 +74,6 @@ internal static class ChatViews
         return new ChatRoomView(room.Id, "direct", peer?.Name ?? string.Empty,
             peerIsSecond ? room.PlayerId2 : room.PlayerId1, null,
             room.DeactivatedAt is null, UnixMs(room.CreatedAt), UnixMs(room.LastActivityAt),
-            summary.LastMessage?.ToView(lastSender?.Name));
+            summary.LastMessage?.ToView(lastSender?.Name), room.LastMessageSeqId, summary.LastSeenMessageSeqId);
     }
 }

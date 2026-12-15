@@ -102,7 +102,7 @@ namespace Frameworks.Scripts.Core.UI
                 _loadingOverlay.Hide();
         }
 
-        private RectTransform OverlayRoot()
+        internal RectTransform OverlayRoot()
         {
             if (_overlayRoot != null)
                 return _overlayRoot;

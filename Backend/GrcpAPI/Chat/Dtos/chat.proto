@@ -14,6 +14,7 @@ service Chat {
   rpc ListRooms (ListRoomsRequest) returns (RoomList);
   // GET /chat/rooms/{room_id}.
   rpc GetRoom (RoomIdRequest) returns (RoomInfo);
+  rpc SetSeen (SetSeenRequest) returns (google.protobuf.Empty);
   // POST /chat/rooms/direct. Returns the direct room with another player, creating it if needed.
   // PERMISSION_DENIED when either player blocked the other or the player only accepts messages from friends.
   rpc OpenDirectRoom (OpenDirectRoomRequest) returns (OpenDirectRoomReply);
@@ -25,8 +26,8 @@ service Chat {
 
   // GET /chat/rooms/{room_id}/messages. Newest first; follow next_cursor for older messages.
   rpc ListMessages (ListMessagesRequest) returns (MessageList);
-  // Wait for ready, then fetch history. Heartbeats carry the current high-water sequence.
-  rpc ListenRoom (RoomIdRequest) returns (stream RoomEvent);
+  // GET /chat/events. Each joined room sends ready before the initial subscribed marker.
+  rpc Listen (google.protobuf.Empty) returns (stream RoomEvent);
   rpc GetMessages (GetMessagesRequest) returns (MessageList);
   rpc GetReactions (GetMessagesRequest) returns (ReactionList);
   rpc AddReaction (ReactionRequest) returns (google.protobuf.Empty);
@@ -74,6 +75,8 @@ message RoomInfo {
   int64 created_at = 7;
   int64 last_activity_at = 8;
   optional MessageInfo last_message = 9;
+  int64 last_seen_message_seq_id = 10;
+  int64 last_message_seq_id = 11;
 }
 
 message OpenDirectRoomRequest {
@@ -107,6 +110,11 @@ message ListMessagesRequest {
   bool forward = 5;
 }
 
+message SetSeenRequest {
+  string room_id = 1;
+  int64 seq_id = 2;
+}
+
 message GetMessagesRequest {
   string room_id = 1;
   repeated string message_ids = 2;
@@ -132,7 +140,7 @@ message MessageInfo {
   int64 sent_at = 8;
   optional int64 edited_at = 9;
   bool deleted = 10;
-  int32 seq_id = 11;
+  int64 seq_id = 11;
   // Unix microseconds used to order edits within the same millisecond.
   int64 edit_version = 12;
   optional string reply_to_msg_id = 13;
@@ -161,12 +169,13 @@ message PlayerReaction {
 }
 
 message RoomEvent {
-  // ready, heartbeat, new, edited, deleted, member_joined, or member_left.
+  // subscribed, ready, unsubscribed, heartbeat, new, edited, deleted, reaction_set, or reaction_unset.
   string kind = 1;
   MessageInfo message = 2;
-  int32 last_seq_id = 3;
-  // Present for membership events.
-  string player_id = 4;
+  int64 last_seq_id = 3;
+  reserved 4;
+  reserved "player_id";
+  // A group deletion includes the final system message on unsubscribed.
   string group_id = 5;
   // reaction_set and reaction_unset invalidate this message's reactions.
   string message_id = 6;
@@ -174,6 +183,8 @@ message RoomEvent {
   // High-water mark on ready and heartbeat.
   optional int64 last_reaction_mutation_seq_id = 8;
   optional int64 last_message_mutation_seq_id = 9;
+  // Empty for connection-wide events, including heartbeats when no rooms are joined.
+  string room_id = 10;
 }
 
 message SendMessageRequest {
@@ -189,7 +200,7 @@ message SendMessageReply {
   // Field numbers match the corresponding MessageInfo fields.
   string id = 1;
   int64 sent_at = 8;
-  int32 seq_id = 11;
+  int64 seq_id = 11;
   optional string reply_to_msg_id = 13;
 }
 

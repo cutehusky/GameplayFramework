@@ -18,7 +18,7 @@ namespace GrcpAPI.Players;
 public sealed class PlayersService(PlayerService playerService, IUserProfilePolicy profilePolicy)
     : Dtos.Players.PlayersBase
 {
-    public override async Task<PlayerReply> InitializePlayer(
+    public override async Task<PlayerProfileReply> InitializePlayer(
         InitializePlayerRequest request, 
         ServerCallContext context)
     {
@@ -27,14 +27,14 @@ public sealed class PlayersService(PlayerService playerService, IUserProfilePoli
         return player.ToReply();
     }
 
-    public override async Task<PlayerReply> GetMe(GetMeRequest request, ServerCallContext context)
+    public override async Task<PlayerProfileReply> GetMyProfile(GetMyProfileRequest request, ServerCallContext context)
     {
         // The JWT subject is the auth id; Player.Id is the gameplay id used by matchmaking.
         var player = await playerService.GetRequiredPlayerAsync(GrpcCalls.AuthId(context), context.CancellationToken);
         return player.ToReply();
     }
 
-    public override async Task<Empty> UpdateMe(UpdateMeRequest request, ServerCallContext context)
+    public override async Task<Empty> UpdateMyProfile(UpdateMyProfileRequest request, ServerCallContext context)
     {
         var update = new UpdatePlayerProfiles(
             request.HasName ? request.Name : null,
@@ -78,11 +78,20 @@ public sealed class PlayersService(PlayerService playerService, IUserProfilePoli
         return reply;
     }
 
-    public override async Task<PlayerReply> GetPlayer(GetPlayerRequest request, ServerCallContext context)
+    public override async Task<PlayerProfileReply> GetPlayerProfile(GetPlayerProfileRequest request, ServerCallContext context)
     {
         var playerId = GrpcCalls.ParseId(request.PlayerId, "player_id");
         var player = await playerService.GetRequiredPlayerAsync(playerId, context.CancellationToken);
         return player.ToReply();
+    }
+
+    public override async Task<GetPlayersReply> GetPlayers(GetPlayersRequest request, ServerCallContext context)
+    {
+        var ids = request.PlayerIds.Select(id => GrpcCalls.ParseId(id, "player_ids")).ToArray();
+        var players = await playerService.GetPlayersAsync(GrpcCalls.AuthId(context), ids, context.CancellationToken);
+        var reply = new GetPlayersReply();
+        reply.Players.AddRange(players.Select(item => item.ToSearchResult()));
+        return reply;
     }
 
     public override async Task<PlayerSearchList> SearchPlayers(SearchPlayersRequest request, ServerCallContext context)
@@ -96,8 +105,7 @@ public sealed class PlayersService(PlayerService playerService, IUserProfilePoli
         var page = await playerService.SearchPlayersAsync(GrpcCalls.AuthId(context), request.Query,
             request.Cursor, request.Limit, context.CancellationToken, status);
         var reply = new PlayerSearchList { NextCursor = page.NextCursor ?? string.Empty };
-        reply.Players.AddRange(page.Items.Select(item =>
-            new PlayerSearchResult { Player = item.Player.ToReply(), IsFriend = item.IsFriend }));
+        reply.Players.AddRange(page.Items.Select(item => item.ToSearchResult()));
         return reply;
     }
 }

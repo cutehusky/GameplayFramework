@@ -88,6 +88,8 @@ public sealed class ChatReactionCache(IDatabase redis, ILogger<ChatReactionCache
 
     // Both adds and removals change the version, even when the room's addition sequence stays the same.
     private const string Fill = """
+        -- KEYS: [2i-1] reaction data and [2i] version for message i, starting at i = 1
+        -- ARGV: repeated triples in key-pair order: observed version (empty if missing), reactions JSON, data TTL (s)
         for i = 1, #KEYS, 2 do
             local j = (i - 1) / 2 * 3 + 1
             if (redis.call('GET', KEYS[i+1]) or '') == ARGV[j] then
@@ -125,6 +127,8 @@ public sealed class ChatReactionCache(IDatabase redis, ILogger<ChatReactionCache
     }
 
     private const string Invalidate = ChatRoomCounterCache.Advance + """
+        -- KEYS: [1] reaction data, [2] version, [3] room event channel, [4] room counters
+        -- ARGV: [1] new version token, [2] version TTL (s), [3] event JSON or empty, [4] reaction mutation sequence
         redis.call('DEL', KEYS[1])
         redis.call('SET', KEYS[2], ARGV[1], 'EX', ARGV[2])
         if ARGV[3] ~= '' then

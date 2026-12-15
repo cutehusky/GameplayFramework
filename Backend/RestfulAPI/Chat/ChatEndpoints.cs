@@ -72,6 +72,14 @@ internal static class ChatEndpoints
             return Results.Ok(room.ToView(playerId));
         });
 
+        chat.MapPost("/rooms/{roomId:guid}/seen", async (ClaimsPrincipal principal, Guid roomId,
+            SetSeenBody body, PlayerService players, ChatService service, CancellationToken token) =>
+        {
+            var playerId = await PlayerIdAsync(principal, players, token);
+            await service.SetSeenAsync(playerId, roomId, body.SeqId, token);
+            return Results.NoContent();
+        });
+
         chat.MapPost("/rooms/{roomId:guid}/messages/batch", async (ClaimsPrincipal principal, Guid roomId,
             GetMessagesBody body, PlayerService players, ChatService service, CancellationToken token) =>
         {
@@ -117,12 +125,11 @@ internal static class ChatEndpoints
             return Results.Ok(page.ToView(message => message.ToView()));
         });
 
-        chat.MapGet("/rooms/{roomId:guid}/events", async (HttpContext context, Guid roomId,
+        chat.MapGet("/events", async (HttpContext context,
             PlayerService players, ChatService service, CancellationToken token) =>
         {
             var playerId = await PlayerIdAsync(context.User, players, token);
-            await service.AuthorizeMessageReadAsync(playerId, roomId, token);
-            await foreach (var update in service.ListenAsync(playerId, roomId, token))
+            await foreach (var update in service.ListenAsync(playerId, token))
             {
                 if (!context.Response.HasStarted)
                 {
@@ -133,13 +140,13 @@ internal static class ChatEndpoints
                 var payload = JsonSerializer.Serialize(new
                 {
                     update.Kind,
+                    update.RoomId,
                     update.MessageId,
                     Message = update.Message?.ToView(update.SenderName),
                     update.LastSeqId,
                     update.ReactionSeqId,
                     update.LastReactionMutationSeqId,
                     update.LastMessageMutationSeqId,
-                    update.PlayerId,
                     update.GroupId,
                 }, EventJson);
                 await context.Response.WriteAsync($"data: {payload}\n\n", token);

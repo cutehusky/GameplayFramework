@@ -38,6 +38,7 @@ namespace Frameworks.Scripts.Core.UI
         public ReadOnlyReactiveProperty<bool> IsLoadingMore => _isLoadingMore;
 
         public bool HasMore => _hasMore;
+        internal string NextCursor => _cursor;
 
         // Changes when the items are replaced (reload, clear) but not when a page is appended or an item edited,
         // so a view knows whether to scroll back to the top.

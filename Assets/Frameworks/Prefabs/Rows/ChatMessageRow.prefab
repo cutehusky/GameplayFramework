@@ -145,6 +145,7 @@ MonoBehaviour:
   titleLabel: {fileID: 4995473217337374786}
   detailLabel: {fileID: 3497591617571113357}
   avatarButton: {fileID: 2940014842453286161}
+  catalog: {fileID: 11400000, guid: 538d017985b636b4086090aea4974c8e, type: 2}
   editButton: {fileID: 4900510443543156256}
   deleteButton: {fileID: 8736681401610935462}
 --- !u!114 &3429125034090706923

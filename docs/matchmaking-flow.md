@@ -19,7 +19,7 @@ This document describes how matchmaking works as implemented. It covers the path
 - The GoTrue JWT `sub` is the auth ID. `POST /players/initial` creates a `Players` row (`Id`, `AuthId`, `Name`) the first time it is called and returns the existing row after that.
 - `Player.Id` is the gameplay ID. Ticket `playerId`, `MatchingPlayer.PlayerId`, `MATCH_PLAYER_IDS`, and the connection-token `sub` all use it.
 - Every matchmaking endpoint resolves `sub` to `Player.Id` through `IPlayerRepository.FindByAuthIdAsync`, which caches profiles in Redis for 5 minutes. A caller with no profile gets `409 Initialize the player profile before matchmaking.`
-- The Unity client calls `/players/initial` after every login, signup, OAuth sign-in, and auto-login. It stores the result in `AuthService.CurrentUser`. `GetCurrentUserAsync(forceRefresh: true)` reloads it from `GET /players/me`.
+- The Unity client calls `/players/initial` after every login, signup, OAuth sign-in, and auto-login. It stores the result in `AuthService.CurrentUser`. `GetCurrentUserAsync(forceRefresh: true)` reloads it from `GET /players/me/profile`.
 
 ## Status model
 
@@ -316,7 +316,7 @@ Every removal records `GameServers.StopReason` (the first reason wins): `match c
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
 | `POST /players/initial` | Player JWT | Create or return the gameplay profile. |
-| `GET /players/me` | Player JWT | Cached profile; `404` before initialization. |
+| `GET /players/me/profile` | Player JWT | Cached profile; `404` before initialization. |
 | `POST /matchmaking/enqueue` | Player JWT | Create a ticket. |
 | `GET /matchmaking/{ticketId}` | Player JWT, owner | Poll ticket and match info; mints the connection token. |
 | `POST /matchmake/{ticketId}/confirm` | Player JWT, owner | Confirm a matched ticket. |
@@ -336,7 +336,7 @@ Every removal records `GameServers.StopReason` (the first reason wins): `match c
 | gRPC method | REST equivalent | Auth |
 | --- | --- | --- |
 | `gameplay.players.Players/InitializePlayer` | `POST /players/initial` | Player JWT |
-| `gameplay.players.Players/GetMe` | `GET /players/me` | Player JWT |
+| `gameplay.players.Players/GetMyProfile` | `GET /players/me/profile` | Player JWT |
 | `gameplay.matchmaking.Matchmaking/Enqueue` | `POST /matchmaking/enqueue` | Player JWT |
 | `gameplay.matchmaking.Matchmaking/GetTicket` | `GET /matchmaking/{ticketId}` | Player JWT, owner |
 | `gameplay.matchmaking.Matchmaking/ConfirmTicket` | `POST /matchmake/{ticketId}/confirm` | Player JWT, owner |

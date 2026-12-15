@@ -176,7 +176,7 @@ namespace Frameworks.Scripts.Core.Social
             {
                 row.BeginBind();
                 var requested = ViewModel.IsRequested(player);
-                var tag = player.IsFriend ? "Friend" : requested ? "Request sent" : null;
+                var tag = player.IsBlocked ? "Blocked" : player.IsFriend ? "Friend" : requested ? "Request sent" : null;
                 var tagText = tag == null ? string.Empty : $"  <size=75%><b><color=#FFBD74>{tag}</color></b></size>";
                 row.SetContent(player.Name, UIUtil.EscapeRichText(player.Name) + tagText, player.Id);
                 row.AddFriendButton.gameObject.SetActive(tag == null);
@@ -186,8 +186,11 @@ namespace Frameworks.Scripts.Core.Social
                 row.OnAvatarClick(() => ViewModel.OpenProfile(player.Id));
                 row.AddFriendButton.OnClickAsObservable().Subscribe(_ => ViewModel.OpenAdd(player)).AddTo(row.Bindings);
                 if (row.ChatButton != null)
+                {
+                    row.ChatButton.gameObject.SetActive(!player.IsBlocked);
                     row.ChatButton.OnClickAsObservable()
                         .Subscribe(_ => ViewModel.OpenDirectChatAsync(player.Id).Forget()).AddTo(row.Bindings);
+                }
             });
         }
     }

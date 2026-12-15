@@ -3,17 +3,18 @@ using Service.ChatModule.Models;
 
 namespace Service.ChatModule.Types;
 
-public sealed record ChatRoomEvent(string Kind, Message? Message = null, long? LastSeqId = null,
-    string? SenderName = null, Guid? PlayerId = null, Guid? GroupId = null, Guid? MessageId = null,
+public sealed record ChatRoomEvent(string Kind, Guid? RoomId = null, Message? Message = null, long? LastSeqId = null,
+    string? SenderName = null, Guid? GroupId = null, Guid? MessageId = null,
     long? ReactionSeqId = null, long? LastReactionMutationSeqId = null, long? LastMessageMutationSeqId = null);
 
+internal sealed record ChatMembershipChange(Guid RoomId, bool Joined, Guid? GroupId = null,
+    ChatMessageSnapshot? Deletion = null);
+
 internal sealed record ChatRoomSignal(string Kind, ChatMessageSnapshot? Message, long LastSeqId,
-    Guid? PlayerId = null, Guid? GroupId = null, Guid? MessageId = null, long? ReactionSeqId = null)
+    Guid? MessageId = null, long? ReactionSeqId = null)
 {
     public const string ReactionSet = "reaction_set";
     public const string ReactionUnset = "reaction_unset";
-    public const string MemberJoined = "member_joined";
-    public const string MemberLeft = "member_left";
 }
 
 internal sealed record ChatMessageSnapshot(Guid Id, Guid RoomId, long SeqId, MessageType Type,

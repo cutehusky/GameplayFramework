@@ -39,6 +39,9 @@ namespace Service.Migrations
                     b.Property<DateTime?>("DeactivatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("GroupId")
                         .HasColumnType("uuid");
 
@@ -68,21 +71,43 @@ namespace Service.Migrations
                     b.HasIndex("GroupId")
                         .IsUnique();
 
-                    b.HasIndex("LastActivityAt", "Id");
+                    b.HasIndex("Id", "LastActivityAt")
+                        .HasFilter("\"GroupId\" IS NOT NULL AND \"DeactivatedAt\" IS NULL");
 
                     b.HasIndex("PlayerId1", "PlayerId2")
                         .IsUnique();
 
                     b.HasIndex("PlayerId1", "LastActivityAt", "Id")
-                        .HasFilter("\"PlayerId1\" IS NOT NULL");
+                        .HasFilter("\"PlayerId1\" IS NOT NULL AND \"DeactivatedAt\" IS NULL");
 
                     b.HasIndex("PlayerId2", "LastActivityAt", "Id")
-                        .HasFilter("\"PlayerId2\" IS NOT NULL");
+                        .HasFilter("\"PlayerId2\" IS NOT NULL AND \"DeactivatedAt\" IS NULL");
 
                     b.ToTable("ChatRooms", t =>
                         {
                             t.HasCheckConstraint("CK_ChatRoom_Type", "(\"Type\" = 0 AND \"GroupId\" IS NULL AND \"PlayerId1\" IS NOT NULL AND \"PlayerId2\" IS NOT NULL) OR (\"Type\" = 1 AND \"GroupId\" IS NOT NULL AND \"PlayerId1\" IS NULL AND \"PlayerId2\" IS NULL)");
                         });
+                });
+
+            modelBuilder.Entity("Service.ChatModule.Models.ChatRoomMemberLastSeen", b =>
+                {
+                    b.Property<Guid>("RoomId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PlayerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("LastSeenAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("LastSeenMessageSeqId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("RoomId", "PlayerId");
+
+                    b.HasIndex("PlayerId");
+
+                    b.ToTable("ChatRoomMemberLastSeens");
                 });
 
             modelBuilder.Entity("Service.ChatModule.Models.Message", b =>
@@ -117,8 +142,8 @@ namespace Service.Migrations
                     b.Property<Guid?>("SenderId")
                         .HasColumnType("uuid");
 
-                    b.Property<int>("SeqId")
-                        .HasColumnType("integer");
+                    b.Property<long>("SeqId")
+                        .HasColumnType("bigint");
 
                     b.Property<DateTime>("Timestamp")
                         .HasColumnType("timestamp with time zone");
@@ -553,6 +578,9 @@ namespace Service.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Description")
                         .IsRequired()
                         .HasMaxLength(500)
@@ -742,6 +770,25 @@ namespace Service.Migrations
                     b.Navigation("Player1");
 
                     b.Navigation("Player2");
+                });
+
+            modelBuilder.Entity("Service.ChatModule.Models.ChatRoomMemberLastSeen", b =>
+                {
+                    b.HasOne("Service.PlayerModule.Models.Player", "Player")
+                        .WithMany()
+                        .HasForeignKey("PlayerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Service.ChatModule.Models.ChatRoom", "ChatRoom")
+                        .WithMany()
+                        .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ChatRoom");
+
+                    b.Navigation("Player");
                 });
 
             modelBuilder.Entity("Service.ChatModule.Models.Message", b =>

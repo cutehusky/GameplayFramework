@@ -10,6 +10,8 @@ public sealed class GameServerHeartbeatStore(
     ILogger<GameServerHeartbeatStore> logger)
 {
     private const string RecordHeartbeatScript = """
+        -- KEYS: [1] server credential, [2] last heartbeat timestamp
+        -- ARGV: [1] expected credential (match ID and callback key hash), [2] heartbeat TTL (s)
         if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
         local time = redis.call('TIME')
         local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)

@@ -15,6 +15,8 @@ public sealed class ChatRecentMessageCache(IDatabase redis, ILogger<ChatRecentMe
     // JSON numbers decoded by Lua lose precision above 2^53. Compare the original
     // decimal digits so two consecutive bigint mutation sequences stay distinct.
     private const string CompareMutation = """
+        -- KEYS: none
+        -- ARGV: none directly. The caller passes cached JSON and the incoming mutation sequence to newer.
         local function newer(current, incoming)
             local old = string.match(current, '"mutationSeqId":(%d+)')
             return old and (#old > #incoming or (#old == #incoming and old > incoming))
@@ -23,12 +25,15 @@ public sealed class ChatRecentMessageCache(IDatabase redis, ILogger<ChatRecentMe
 
     // Keys: recent IDs, message payload, event channel, counters.
     private const string Publish = ChatRoomCounterCache.Advance + CompareMutation + """
+        -- KEYS: [1] recent message IDs, [2] message payload, [3] room event channel, [4] room counters
+        -- ARGV: [1] sequence, [2] message ID, [3] message JSON, [4] event kind (new, edited or deleted)
+        --       [5] recent message limit, [6] TTL (s), [7] mutation sequence
         local score, id, payload, kind = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
         local isNew = kind == 'new'
         if isNew then
             advanceCounter('lastMessageSeqId', score)
         else
-            advanceCounter('lastMessageMutationSeqId', ARGV[8])
+            advanceCounter('lastMessageMutationSeqId', ARGV[7])
         end
 
         local function write()
@@ -40,9 +45,9 @@ public sealed class ChatRecentMessageCache(IDatabase redis, ILogger<ChatRecentMe
                     local deleted = old.deletedAt and old.deletedAt ~= cjson.null
                     local edited = old.editedAt and old.editedAt ~= cjson.null
                     if isNew then
-                        if deleted or edited or newer(current, ARGV[8]) then payload = current end
+                        if deleted or edited or newer(current, ARGV[7]) then payload = current end
                         if deleted then kind = 'deleted' end
-                    elseif newer(current, ARGV[8]) or (deleted and old.deletedAt ~= incoming.deletedAt) then
+                    elseif newer(current, ARGV[7]) or (deleted and old.deletedAt ~= incoming.deletedAt) then
                         return false
                     elseif kind == 'edited' and edited and old.editedAt > incoming.editedAt then
                         return false
@@ -61,7 +66,6 @@ public sealed class ChatRecentMessageCache(IDatabase redis, ILogger<ChatRecentMe
 
         local ok, changed = pcall(write)
         if ok and not changed then return 0 end
-        if ARGV[7] ~= '' then redis.call('PUBLISH', KEYS[3], ARGV[7]) end
         local event = '{"kind":' .. cjson.encode(kind) .. ',"message":' .. payload
             .. ',"lastSeqId":' .. score .. '}'
         local delivered = redis.call('PUBLISH', KEYS[3], event)
@@ -70,6 +74,8 @@ public sealed class ChatRecentMessageCache(IDatabase redis, ILogger<ChatRecentMe
         """;
 
     private const string ReadRecent = """
+        -- KEYS: [1] recent message IDs (sorted set), [2] room counters (hash)
+        -- ARGV: [1] maximum message count, [2] payload key prefix to append each message ID to
         local head = redis.call('HGET', KEYS[2], 'lastMessageSeqId') or false
         local ids = redis.call('ZREVRANGE', KEYS[1], 0, tonumber(ARGV[1]) - 1)
         if #ids == 0 then return {head, ids, {}} end
@@ -80,6 +86,9 @@ public sealed class ChatRecentMessageCache(IDatabase redis, ILogger<ChatRecentMe
 
     // Edits and soft deletions leave the sequence ordering unchanged.
     private const string RepairIndex = """
+        -- KEYS: [1] recent message IDs (sorted set), [2] room counters (hash)
+        -- ARGV: [1] expected last message sequence, [2] TTL (s), [3] index limit, [4] mode (complete or prefix)
+        --       [5..] repeated (sequence, message ID) pairs, newest first
         if redis.call('HGET', KEYS[2], 'lastMessageSeqId') ~= ARGV[1] then return 0 end
         local head = redis.call('ZREVRANGE', KEYS[1], 0, 0, 'WITHSCORES')
         if head[2] and tonumber(head[2]) > tonumber(ARGV[5] or '0') then return 0 end
@@ -99,6 +108,8 @@ public sealed class ChatRecentMessageCache(IDatabase redis, ILogger<ChatRecentMe
 
     // Compare and replace each payload independently, including messages outside the ZSET.
     private const string RepairPayloads = CompareMutation + """
+        -- KEYS: [i] payload key for message i, starting at i = 1
+        -- ARGV: [1] TTL (s), [2i] mutation sequence and [2i+1] message JSON for KEYS[i]
         for i, key in ipairs(KEYS) do
             local current = redis.call('GET', key)
             local version, payload = ARGV[2*i], ARGV[2*i+1]
@@ -108,21 +119,20 @@ public sealed class ChatRecentMessageCache(IDatabase redis, ILogger<ChatRecentMe
         end
         """;
 
-    internal Task AddAsync(Guid roomId, Message message, ChatRoomSignal? membershipEvent = null) =>
-        PublishAsync(roomId, message, "new", membershipEvent);
+    internal Task AddAsync(Guid roomId, Message message) =>
+        PublishAsync(roomId, message, "new");
 
     internal Task UpdateAsync(Guid roomId, Message message) =>
-        PublishAsync(roomId, message, message.DeletedAt == null ? "edited" : "deleted", null);
+        PublishAsync(roomId, message, message.DeletedAt == null ? "edited" : "deleted");
 
-    private async Task PublishAsync(Guid roomId, Message message, string kind, ChatRoomSignal? membershipEvent)
+    private async Task PublishAsync(Guid roomId, Message message, string kind)
     {
         try
         {
             await redis.ScriptEvaluateAsync(Publish,
                 [RecentIds(roomId), Payload(roomId, message.Id), EventChannel(roomId), ChatRoomCounterCache.Key(roomId)],
                 [message.SeqId, message.Id.ToString("D"), SerializeMessage(roomId, message), kind, _limit,
-                    TtlSeconds, membershipEvent == null ? "" : JsonSerializer.Serialize(membershipEvent, CacheJson),
-                    message.MutationSeqId]);
+                    TtlSeconds, message.MutationSeqId]);
         }
         catch (RedisException exception)
         {

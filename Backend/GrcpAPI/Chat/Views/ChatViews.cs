@@ -40,6 +40,8 @@ internal static class ChatViews
             Active = room.DeactivatedAt is null,
             CreatedAt = UnixMs(room.CreatedAt),
             LastActivityAt = UnixMs(room.LastActivityAt),
+            LastSeenMessageSeqId = summary.LastSeenMessageSeqId,
+            LastMessageSeqId = room.LastMessageSeqId,
         };
         if (room.Type == ChatRoomType.Group)
         {

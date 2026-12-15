@@ -13,7 +13,8 @@ namespace Service.SocialModule.Services;
 public class FriendService(
     IPlayerRepository playerRepo,
     AppDbContext dbContext,
-    IFriendPolicy friendPolicy
+    IFriendPolicy friendPolicy,
+    FriendMembershipCache membershipCache
 )
 {
     // Returns the new request's ID.
@@ -182,6 +183,7 @@ public class FriendService(
         await dbContext.SaveChangesAsync(token);
         
         await transaction.CommitAsync(token);
+        await membershipCache.InvalidateAsync(friend.PlayerId, friend.FriendId);
     }
     
     public async Task RejectFriendRequestAsync(Guid playerId, Guid requestId, CancellationToken token)
@@ -339,6 +341,33 @@ public class FriendService(
         });
     }
     
+    // Display flags for player search and batch lookup only. Permissions and writes use database rows.
+    internal Task<IReadOnlySet<Guid>> GetFriendIdsAsync(Guid playerId, CancellationToken token) =>
+        GetCachedIdsAsync(membershipCache.ReadAsync(playerId, token), () => dbContext.Friends
+            .Where(f => f.PlayerId == playerId || f.FriendId == playerId)
+            .Select(f => f.PlayerId == playerId ? f.FriendId : f.PlayerId), token);
+
+    // A block in either direction sets IsBlocked without revealing who initiated it.
+    internal Task<IReadOnlySet<Guid>> GetBlockedIdsAsync(Guid playerId, CancellationToken token) =>
+        GetCachedIdsAsync(membershipCache.ReadBlacklistAsync(playerId, token), () => dbContext.BlacklistEntries
+            .Where(b => b.PlayerId == playerId || b.BlockedPlayerId == playerId)
+            .Select(b => b.PlayerId == playerId ? b.BlockedPlayerId : b.PlayerId), token);
+
+    private async Task<IReadOnlySet<Guid>> GetCachedIdsAsync(Task<FriendMembershipCache.Lookup> read,
+        Func<IQueryable<Guid>> source, CancellationToken token)
+    {
+        var lookup = await read;
+        if (lookup.Ids != null)
+            return lookup.Ids;
+
+        var query = source();
+        var ids = await query.ToHashSetAsync(token);
+        if (lookup.Reservation != null &&
+            await membershipCache.TryFillAsync(lookup, ids, token) == FriendMembershipCache.FillResult.ReservationLost)
+            return await query.ToHashSetAsync(token);
+        return ids;
+    }
+
     public async Task<bool> IsBlockedAsync(Guid playerId, Guid targetPlayerId, CancellationToken token)
     {
         return await dbContext.BlacklistEntries
@@ -409,6 +438,8 @@ public class FriendService(
             .UpdateAsync(token);
         
         await transaction.CommitAsync(token);
+        await Task.WhenAll(membershipCache.InvalidateAsync(playerId, blockedPlayerId),
+            membershipCache.InvalidateBlacklistAsync(playerId, blockedPlayerId));
     }
     
     public async Task RemoveBlacklistEntryAsync(Guid playerId, Guid blockedPlayerId, CancellationToken token)
@@ -429,6 +460,7 @@ public class FriendService(
             .Set(c => c.DeactivatedAt,  (DateTime?) null)
             .UpdateAsync(token);
         await transaction.CommitAsync(token);
+        await membershipCache.InvalidateBlacklistAsync(playerId, blockedPlayerId);
     }
     
     // Keyset: Recent sort (CreatedAt, BlockedPlayerId) descending; Name sort (blocked player's Name,
@@ -521,5 +553,6 @@ public class FriendService(
             .FirstOrDefaultAsync(token);
         if (res == null)
             throw new FriendException(404, "Friend relationship not found.");
+        await membershipCache.InvalidateAsync(playerId, friendId);
     }
 }

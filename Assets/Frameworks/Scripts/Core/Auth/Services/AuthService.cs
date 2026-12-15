@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using Cysharp.Threading.Tasks;
@@ -228,8 +228,9 @@ namespace Frameworks.Scripts.Core.Auth.Services
 
         // Raised after every successful sign-in (password, OAuth or restored session), once the API client is ready.
         public event Action<PlayerSession> SignedIn;
+        public event Action SignedOut;
 
-        // Returns the session with its gameplay profile; forceRefresh reloads the profile from GET /players/me.
+        // Returns the session with its gameplay profile; forceRefresh reloads the profile from GET /players/me/profile.
         public async UniTask<PlayerSession> GetPlayerSessionAsync(bool forceRefresh = false,
             CancellationToken cancellationToken = default)
         {
@@ -237,7 +238,7 @@ namespace Frameworks.Scripts.Core.Auth.Services
             var session = PlayerSession;
             if (!forceRefresh && !string.IsNullOrEmpty(session?.PlayerId))
                 return session;
-            var profile = await api.GetAsync<PlayerProfile>("/players/me", cancellationToken: cancellationToken);
+            var profile = await api.GetAsync<PlayerProfile>("/players/me/profile", cancellationToken: cancellationToken);
             // Ignore the result if the player signed out or switched accounts meanwhile.
             if (ReferenceEquals(api, ApiClient) && ReferenceEquals(session, PlayerSession))
                 ApplyProfile(session, profile);
@@ -278,7 +279,7 @@ namespace Frameworks.Scripts.Core.Auth.Services
             }
         }
 
-        // Response body of /players/initial and /players/me.
+        // Response body of /players/initial and /players/me/profile.
         [Serializable]
         private sealed class PlayerProfile
         {
@@ -294,6 +295,7 @@ namespace Frameworks.Scripts.Core.Auth.Services
             SimpleStorage.Remove(RefreshTokenFile);
             PlayerSession = null;
             ApiClient = null;
+            SignedOut?.Invoke();
         }
 
         [Serializable]

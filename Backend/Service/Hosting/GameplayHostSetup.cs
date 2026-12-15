@@ -79,6 +79,7 @@ public static class GameplayHostSetup
         services.AddSingleton(appearanceOptions);
         services.TryAddSingleton<IUserProfilePolicy, DefaultUserProfilePolicy>();
         services.AddScoped<PlayerService>();
+        services.AddSingleton<FriendMembershipCache>();
         var friendOptions = configuration.GetSection(DefaultFriendPolicyOptions.SectionName)
             .Get<DefaultFriendPolicyOptions>() ?? new DefaultFriendPolicyOptions();
         friendOptions.Validate();

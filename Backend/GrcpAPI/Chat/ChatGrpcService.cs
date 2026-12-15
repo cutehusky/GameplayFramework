@@ -70,6 +70,13 @@ public sealed class ChatGrpcService(ChatService chat, PlayerService players) : D
         return reply;
     }
 
+    public override async Task<Empty> SetSeen(SetSeenRequest request, ServerCallContext context)
+    {
+        var roomId = GrpcCalls.ParseId(request.RoomId, "room_id");
+        await chat.SetSeenAsync(await PlayerIdAsync(context), roomId, request.SeqId, context.CancellationToken);
+        return Done;
+    }
+
     public override async Task<MessageList> GetMessages(GetMessagesRequest request, ServerCallContext context)
     {
         var messages = await chat.BatchGetChatMessagesByIdsAsync(await PlayerIdAsync(context),
@@ -112,21 +119,19 @@ public sealed class ChatGrpcService(ChatService chat, PlayerService players) : D
         return Done;
     }
 
-    public override async Task ListenRoom(RoomIdRequest request, IServerStreamWriter<RoomEvent> stream,
+    public override async Task Listen(Empty request, IServerStreamWriter<RoomEvent> stream,
         ServerCallContext context)
     {
-        var roomId = GrpcCalls.ParseId(request.RoomId, "room_id");
         var playerId = await PlayerIdAsync(context);
-        await chat.AuthorizeMessageReadAsync(playerId, roomId, context.CancellationToken);
-        await foreach (var update in chat.ListenAsync(playerId, roomId, context.CancellationToken))
+        await foreach (var update in chat.ListenAsync(playerId, context.CancellationToken))
         {
             var roomEvent = new RoomEvent
             {
                 Kind = update.Kind,
+                RoomId = update.RoomId?.ToString("D") ?? string.Empty,
                 MessageId = update.MessageId?.ToString("D") ?? string.Empty,
                 Message = update.Message?.ToInfo(update.SenderName),
                 LastSeqId = update.LastSeqId ?? 0,
-                PlayerId = update.PlayerId?.ToString("D") ?? string.Empty,
                 GroupId = update.GroupId?.ToString("D") ?? string.Empty,
             };
             if (update.ReactionSeqId is { } seq) roomEvent.ReactionSeqId = seq;

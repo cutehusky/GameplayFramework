@@ -1,6 +1,6 @@
 namespace Service.PlayerModule.Policies;
 
-// Decides which profile values a player may set (PATCH /players/me). Register your own implementation
+// Decides which profile values a player may set (PATCH /players/me/profile). Register your own implementation
 // before GameplayHostSetup runs to change the rules; DefaultUserProfilePolicy is used otherwise.
 // Each method returns false with a player-facing reason in error when the value is rejected.
 public interface IUserProfilePolicy

@@ -10,6 +10,8 @@ namespace RestfulAPI.Players;
 
 internal static class PlayerEndpoints
 {
+    internal sealed record BatchRequest(Guid[] PlayerIds);
+
     internal static void MapPlayerEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/players").RequireAuthorization();
@@ -27,14 +29,14 @@ internal static class PlayerEndpoints
             return Results.Ok(player);
         });
 
-        group.MapGet("/me", async (ClaimsPrincipal principal, PlayerService playerService, CancellationToken token) =>
+        group.MapGet("/me/profile", async (ClaimsPrincipal principal, PlayerService playerService, CancellationToken token) =>
         {
             // The JWT subject is the auth id; Player.Id is the gameplay id used by matchmaking.
             var player = await playerService.GetRequiredPlayerAsync(principal.FindFirstValue("sub")!, token);
             return Results.Ok(player);
         });
 
-        group.MapPatch("/me", async (UpdatePlayerProfiles request, ClaimsPrincipal principal,
+        group.MapPatch("/me/profile", async (UpdatePlayerProfiles request, ClaimsPrincipal principal,
             PlayerService playerService, CancellationToken token) =>
         {
             await playerService.UpdateProfileAsync(principal.FindFirstValue("sub")!, request, token);
@@ -67,17 +69,24 @@ internal static class PlayerEndpoints
         });
 
         // ?q= accepts name terms or fragments (at least 2 characters) or a player ID.
-        // ?status=Active (default) or Banned. Results exclude the caller and players blocked either way.
+        // ?status=Active (default) or Banned. Results exclude the caller and flag blocks in either direction.
         group.MapGet("/", async (string? q, string? cursor, int? limit, PlayerStatus? status, ClaimsPrincipal principal,
             PlayerService playerService, CancellationToken token) =>
         {
             var page = await playerService.SearchPlayersAsync(principal.FindFirstValue("sub")!, q, cursor, limit,
                 token, status ?? PlayerStatus.Active);
-            return Results.Ok(page.ToView(item => item.Player.ToSearchView(item.IsFriend)));
+            return Results.Ok(page.ToView(item => item.ToSearchView()));
+        });
+
+        group.MapPost("/batch", async (BatchRequest request, ClaimsPrincipal principal,
+            PlayerService playerService, CancellationToken token) =>
+        {
+            var players = await playerService.GetPlayersAsync(principal.FindFirstValue("sub")!, request.PlayerIds, token);
+            return Results.Ok(players.Select(p => p.ToSearchView()));
         });
 
         // Another player's public profile (name, avatar, background).
-        group.MapGet("/{playerId:guid}", async (Guid playerId, PlayerService playerService, CancellationToken token) =>
+        group.MapGet("/{playerId:guid}/profile", async (Guid playerId, PlayerService playerService, CancellationToken token) =>
         {
             var player = await playerService.GetRequiredPlayerAsync(playerId, token);
             return Results.Ok(player);

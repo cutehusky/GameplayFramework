@@ -7,6 +7,8 @@ namespace Service.SocialModule.Models;
 public class Group
 {
     public Guid Id { get; set; }
+    public DateTime? DeletedAt { get; set; }
+
     [MaxLength(GroupModelLimits.NameMaxLength)]
     public required string Name { get; set; }
     [MaxLength(GroupModelLimits.DescriptionMaxLength)]
