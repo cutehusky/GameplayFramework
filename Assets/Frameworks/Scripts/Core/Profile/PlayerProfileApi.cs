@@ -60,89 +60,50 @@ namespace Frameworks.Scripts.Core.Profile
         // Shortest name query the backend accepts (a whole player ID is always accepted).
         public const int SearchMinLength = 2;
 
-        private static PlayerAppearanceOptions _options;
-
         // Raised after the signed-in player changes their profile, so open pages (e.g. Home) can update.
         public static event Action<PlayerProfileInfo> ProfileUpdated;
 
-        private static BackendApiClient Api =>
-            AuthService.Instance.ApiClient ?? throw new InvalidOperationException("Sign in before using profiles.");
+        public static IPlayerProfileApi Service => AuthService.Instance.ApiClient?.Players
+            ?? throw new InvalidOperationException("Sign in before using players.");
 
-        public static async UniTask<PlayerProfileInfo> GetMyProfileAsync(CancellationToken cancellationToken = default)
-        {
-            var json = await Api.GetAsync<string>("/players/me/profile", cancellationToken: cancellationToken);
-            return JsonConvert.DeserializeObject<PlayerProfileInfo>(json);
-        }
+        public static UniTask<PlayerProfileInfo> InitializePlayerAsync(CancellationToken cancellationToken = default) =>
+            Service.InitializePlayerAsync(cancellationToken);
 
-        public static async UniTask<PlayerSettingsInfo> GetMySettingsAsync(CancellationToken cancellationToken = default)
-        {
-            var json = await Api.GetAsync<string>("/players/me/settings", cancellationToken: cancellationToken);
-            return JsonConvert.DeserializeObject<PlayerSettingsInfo>(json);
-        }
+        public static UniTask<PlayerProfileInfo> GetMyProfileAsync(CancellationToken cancellationToken = default) =>
+            Service.GetMyProfileAsync(cancellationToken);
 
-        public static async UniTask UpdateMySettingsAsync(
+        public static UniTask<PlayerSettingsInfo> GetMySettingsAsync(CancellationToken cancellationToken = default) =>
+            Service.GetMySettingsAsync(cancellationToken);
+
+        public static UniTask UpdateMySettingsAsync(
             bool? canReceiveFriendRequests = null,
             bool? canReceiveMessagesFromNonFriends = null,
             bool? canJoinToIndividualGroupChatRooms = null,
             bool? canReceiveGroupInvites = null,
             bool? canOtherPlayersSeeFriends = null,
-            CancellationToken cancellationToken = default)
-        {
-            var body = JsonConvert.SerializeObject(new
-            {
-                canReceiveFriendRequests,
-                canReceiveMessagesFromNonFriends,
-                canJoinToIndividualGroupChatRooms,
-                canReceiveGroupInvites,
-                canOtherPlayersSeeFriends
-            }, new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore });
-            await Api.PatchJsonAsync<string>("/players/me/settings", body, cancellationToken);
-        }
-
-        public static async UniTask<PlayerProfileInfo> GetProfileAsync(string playerId,
-            CancellationToken cancellationToken = default)
-        {
-            var json = await Api.GetAsync<string>($"/players/{Uri.EscapeDataString(playerId)}/profile",
-                cancellationToken: cancellationToken);
-            return JsonConvert.DeserializeObject<PlayerProfileInfo>(json);
-        }
-
-        public static async UniTask<PlayerSearchResult[]> GetPlayersAsync(Guid[] playerIds,
             CancellationToken cancellationToken = default) =>
-            JsonConvert.DeserializeObject<PlayerSearchResult[]>(await Api.PostJsonAsync<string>(
-                "/players/batch", JsonConvert.SerializeObject(new { playerIds }), cancellationToken));
+            Service.UpdateMySettingsAsync(canReceiveFriendRequests, canReceiveMessagesFromNonFriends, canJoinToIndividualGroupChatRooms, canReceiveGroupInvites, canOtherPlayersSeeFriends, cancellationToken);
 
-        // Matches name terms, fragments, or a player ID. Blocks in either direction set IsBlocked.
-        public static async UniTask<PageResult<PlayerSearchResult>> SearchPlayersAsync(string query,
+        public static UniTask<PlayerProfileInfo> GetProfileAsync(string playerId,
+            CancellationToken cancellationToken = default) =>
+            Service.GetProfileAsync(playerId, cancellationToken);
+
+        public static UniTask<PlayerSearchResult[]> GetPlayersAsync(Guid[] playerIds,
+            CancellationToken cancellationToken = default) =>
+            Service.GetPlayersAsync(playerIds, cancellationToken);
+
+        public static UniTask<PageResult<PlayerSearchResult>> SearchPlayersAsync(string query,
             string cursor = null, int limit = 0, CancellationToken cancellationToken = default,
-            PlayerSearchStatus status = PlayerSearchStatus.Active)
-        {
-            var parameters = new Dictionary<string, string> { ["q"] = query ?? string.Empty };
-            if (status != PlayerSearchStatus.Active)
-                parameters["status"] = status.ToString();
-            var json = await Api.GetAsync<string>("/players", queryParams: PageQuery.With(parameters, cursor, limit),
-                cancellationToken: cancellationToken);
-            return PageResult<PlayerSearchResult>.Parse(json);
-        }
+            PlayerSearchStatus status = PlayerSearchStatus.Active) =>
+            Service.SearchPlayersAsync(query, cursor, limit, cancellationToken, status);
 
-        // The options rarely change, so they are loaded once per run.
-        public static async UniTask<PlayerAppearanceOptions> GetAppearanceOptionsAsync(
-            CancellationToken cancellationToken = default)
-        {
-            if (_options != null)
-                return _options;
-            var json = await Api.GetAsync<string>("/players/appearances", cancellationToken: cancellationToken);
-            return _options = JsonConvert.DeserializeObject<PlayerAppearanceOptions>(json) ?? new PlayerAppearanceOptions();
-        }
+        public static UniTask<PlayerAppearanceOptions> GetAppearanceOptionsAsync(
+            CancellationToken cancellationToken = default) =>
+            Service.GetAppearanceOptionsAsync(cancellationToken);
 
-        // Changes the signed-in player's profile; null leaves a field unchanged.
-        public static async UniTask UpdateMyProfileAsync(string name, string avatarId,
-            string backgroundId, CancellationToken cancellationToken = default)
-        {
-            var body = JsonConvert.SerializeObject(new { name, avatarId, backgroundId },
-                new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore });
-            await Api.PatchJsonAsync<string>("/players/me/profile", body, cancellationToken);
-        }
+        public static UniTask UpdateMyProfileAsync(string name, string avatarId,
+            string backgroundId, CancellationToken cancellationToken = default) =>
+            Service.UpdateMyProfileAsync(name, avatarId, backgroundId, cancellationToken);
 
         // Refreshes the cached session and the pages that display it after the profile is saved.
         internal static async UniTask<PlayerProfileInfo> RefreshMyProfileAsync(CancellationToken cancellationToken)

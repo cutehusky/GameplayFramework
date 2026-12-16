@@ -104,7 +104,7 @@ namespace Frameworks.Scripts.Core.Chat
         public bool IsDirect => Type == "direct";
     }
 
-    // Client for the backend chat API (REST /chat). Errors are RestApiException; use FriendApi.DescribeError.
+    // Client for the backend chat API. Errors are RestApiException; use FriendApi.DescribeError.
     // List calls return one page: cursor is null for the first page, then the previous page's NextCursor;
     // limit 0 means the server default (20).
     public static class ChatApi
@@ -113,10 +113,8 @@ namespace Frameworks.Scripts.Core.Chat
         public const int MessageMaxLength = 1024;
         public const int ReportReasonMaxLength = 1024;
 
-        private static BackendApiClient Api =>
-            AuthService.Instance.ApiClient ?? throw new InvalidOperationException("Sign in before using chat.");
-
-        private static string Id(string id) => Uri.EscapeDataString(id);
+        public static IChatApi Service => AuthService.Instance.ApiClient?.Chat
+            ?? throw new InvalidOperationException("Sign in before using chat.");
 
         // Parse before displaying live events, even while their player lookup is queued.
         internal static void PrepareNotice(ChatMessageInfo message)
@@ -133,7 +131,8 @@ namespace Frameworks.Scripts.Core.Chat
             message.Content = "A player" + message.NoticeSuffix;
         }
 
-        internal static async UniTask ResolvePlayersAsync(IEnumerable<ChatMessageInfo> messages, CancellationToken token)
+        internal static async UniTask ResolvePlayersAsync(IEnumerable<ChatMessageInfo> messages, CancellationToken token,
+            IPlayerProfileApi profiles = null)
         {
             var pending = new Dictionary<Guid, List<ChatMessageInfo>>();
             foreach (var message in messages)
@@ -154,7 +153,7 @@ namespace Frameworks.Scripts.Core.Chat
                 var batch = ids.GetRange(i, Math.Min(100, ids.Count - i)).ToArray();
                 try
                 {
-                    var players = await PlayerProfileApi.GetPlayersAsync(batch, token);
+                    var players = await (profiles ?? PlayerProfileApi.Service).GetPlayersAsync(batch, token);
                     foreach (var player in players)
                     {
                         if (!Guid.TryParse(player.Id, out var id) || !pending.TryGetValue(id, out var items))
@@ -173,54 +172,26 @@ namespace Frameworks.Scripts.Core.Chat
         }
 
         // The player's direct and group rooms, most recently active first.
-        public static async UniTask<PageResult<ChatRoomInfo>> ListRoomsAsync(string cursor = null, int limit = 0,
-            CancellationToken cancellationToken = default)
-        {
-            var page = PageResult<ChatRoomInfo>.Parse(await Api.GetAsync<string>("/chat/rooms",
-                queryParams: PageQuery.With(null, cursor, limit), cancellationToken: cancellationToken));
-            await ResolvePlayersAsync(page.Items.Select(room => room.LastMessage), cancellationToken);
-            return page;
-        }
-
-        public static async UniTask<ChatRoomInfo> GetRoomAsync(string roomId,
+        public static UniTask<PageResult<ChatRoomInfo>> ListRoomsAsync(string cursor = null, int limit = 0,
             CancellationToken cancellationToken = default) =>
-            JsonConvert.DeserializeObject<ChatRoomInfo>(await Api.GetAsync<string>($"/chat/rooms/{Id(roomId)}",
-                cancellationToken: cancellationToken));
+            Service.ListRoomsAsync(cursor, limit, cancellationToken);
 
-        // Returns the ID of the direct room with playerId, creating the room when there is none.
-        public static async UniTask<string> OpenDirectRoomAsync(string playerId,
-            CancellationToken cancellationToken = default)
-        {
-            var json = await Api.PostJsonAsync<string>("/chat/rooms/direct",
-                JsonConvert.SerializeObject(new { playerId }), cancellationToken);
-            return (string)JObject.Parse(json)["id"];
-        }
-
-        // The existing direct room with playerId, or null when the two have none (it is not created). Still
-        // returned while either blocks the other (Active false: readable, nobody can post).
-        public static async UniTask<ChatRoomInfo> GetDirectRoomAsync(string playerId,
-            CancellationToken cancellationToken = default)
-        {
-            try
-            {
-                return JsonConvert.DeserializeObject<ChatRoomInfo>(await Api.GetAsync<string>(
-                    $"/chat/rooms/direct/{Id(playerId)}", cancellationToken: cancellationToken));
-            }
-            catch (RestApiException exception) when (exception.StatusCode == 404)
-            {
-                return null;
-            }
-        }
-
-        // The chat room of a group the signed-in player is a member of; a 404 RestApiException otherwise.
-        public static async UniTask<ChatRoomInfo> GetGroupRoomAsync(string groupId,
+        public static UniTask<ChatRoomInfo> GetRoomAsync(string roomId,
             CancellationToken cancellationToken = default) =>
-            JsonConvert.DeserializeObject<ChatRoomInfo>(await Api.GetAsync<string>(
-                $"/chat/rooms/group/{Id(groupId)}", cancellationToken: cancellationToken));
+            Service.GetRoomAsync(roomId, cancellationToken);
 
-        // The room ID of the direct chat with playerId: the existing room, else a new one. Creating it fails
-        // (403, RestApiException) when either player blocked the other or the player only accepts messages from
-        // friends; FriendApi.DescribeError gives the backend's reason.
+        public static UniTask<string> OpenDirectRoomAsync(string playerId,
+            CancellationToken cancellationToken = default) =>
+            Service.OpenDirectRoomAsync(playerId, cancellationToken);
+
+        public static UniTask<ChatRoomInfo> GetDirectRoomAsync(string playerId,
+            CancellationToken cancellationToken = default) =>
+            Service.GetDirectRoomAsync(playerId, cancellationToken);
+
+        public static UniTask<ChatRoomInfo> GetGroupRoomAsync(string groupId,
+            CancellationToken cancellationToken = default) =>
+            Service.GetGroupRoomAsync(groupId, cancellationToken);
+
         public static async UniTask<string> OpenDirectChatAsync(string playerId,
             CancellationToken cancellationToken = default)
         {
@@ -228,81 +199,47 @@ namespace Frameworks.Scripts.Core.Chat
             return existing?.Id ?? await OpenDirectRoomAsync(playerId, cancellationToken);
         }
 
-        // Newest first; follow NextCursor for older messages.
-        public static async UniTask<PageResult<ChatMessageInfo>> ListMessagesAsync(string roomId,
-            string cursor = null, int limit = 0, CancellationToken cancellationToken = default)
-        {
-            var page = PageResult<ChatMessageInfo>.Parse(await Api.GetAsync<string>($"/chat/rooms/{Id(roomId)}/messages",
-                queryParams: PageQuery.With(null, cursor, limit), cancellationToken: cancellationToken));
-            await ResolvePlayersAsync(page.Items, cancellationToken);
-            return page;
-        }
+        public static UniTask<PageResult<ChatMessageInfo>> ListMessagesAsync(string roomId,
+            string cursor = null, int limit = 0, CancellationToken cancellationToken = default) =>
+            Service.ListMessagesAsync(roomId, cursor, limit, cancellationToken);
 
-        public static async UniTask<PageResult<ChatMessageInfo>> CatchUpMessagesAsync(string roomId, long seqId,
-            CancellationToken token)
-        {
-            var page = PageResult<ChatMessageInfo>.Parse(await Api.GetAsync<string>(
-                $"/chat/rooms/{Id(roomId)}/messages", queryParams: new Dictionary<string, string>
-                {
-                    ["cursor"] = seqId.ToString(CultureInfo.InvariantCulture),
-                    ["forward"] = "true",
-                    ["limit"] = "100",
-                }, cancellationToken: token));
-            await ResolvePlayersAsync(page.Items, token);
-            return page;
-        }
+        public static UniTask<PageResult<ChatMessageInfo>> CatchUpMessagesAsync(string roomId, long seqId,
+            CancellationToken token) =>
+            Service.CatchUpMessagesAsync(roomId, seqId, token);
 
         public static UniTask ListenAsync(Action<ChatRoomEventInfo> onEvent, CancellationToken token) =>
-            Api.ListenServerEventsAsync("/chat/events",
-                json => onEvent(JsonConvert.DeserializeObject<ChatRoomEventInfo>(json)), token);
+            Service.ListenAsync(onEvent, token);
 
-        public static async UniTask<MessageReactions[]> GetReactionsAsync(string roomId, string[] messageIds,
+        public static UniTask<MessageReactions[]> GetReactionsAsync(string roomId, string[] messageIds,
             CancellationToken token) =>
-            JsonConvert.DeserializeObject<MessageReactions[]>(await Api.PostJsonAsync<string>(
-                $"/chat/rooms/{Id(roomId)}/reactions/batch", JsonConvert.SerializeObject(new { messageIds }), token));
+            Service.GetReactionsAsync(roomId, messageIds, token);
 
         public static UniTask SetSeenAsync(string roomId, long seqId, CancellationToken token) =>
-            Api.PostJsonAsync<string>($"/chat/rooms/{Id(roomId)}/seen",
-                JsonConvert.SerializeObject(new { seqId }), token);
+            Service.SetSeenAsync(roomId, seqId, token);
 
         public static UniTask ReportMessageAsync(string roomId, string messageId, string reason, CancellationToken token) =>
-            Api.PostJsonAsync<string>($"/chat/rooms/{Id(roomId)}/messages/{Id(messageId)}/reports",
-                JsonConvert.SerializeObject(new { reason }), token);
+            Service.ReportMessageAsync(roomId, messageId, reason, token);
 
         public static UniTask AddReactionAsync(string roomId, string messageId, string reaction, CancellationToken token) =>
-            Api.PostJsonAsync<string>($"/chat/rooms/{Id(roomId)}/messages/{Id(messageId)}/reactions",
-                JsonConvert.SerializeObject(new { reaction }), token);
+            Service.AddReactionAsync(roomId, messageId, reaction, token);
 
         public static UniTask RemoveReactionAsync(string roomId, string messageId, string reaction, CancellationToken token) =>
-            Api.DeleteAsync<string>($"/chat/rooms/{Id(roomId)}/messages/{Id(messageId)}/reactions",
-                queryParams: new Dictionary<string, string> { ["reaction"] = reaction }, cancellationToken: token);
+            Service.RemoveReactionAsync(roomId, messageId, reaction, token);
 
-        public static async UniTask<ChatMessageInfo[]> GetMessagesAsync(string roomId, string[] messageIds,
-            CancellationToken token)
-        {
-            var messages = JsonConvert.DeserializeObject<ChatMessageInfo[]>(await Api.PostJsonAsync<string>(
-                $"/chat/rooms/{Id(roomId)}/messages/batch", JsonConvert.SerializeObject(new { messageIds }), token));
-            await ResolvePlayersAsync(messages, token);
-            return messages;
-        }
+        public static UniTask<ChatMessageInfo[]> GetMessagesAsync(string roomId, string[] messageIds,
+            CancellationToken token) =>
+            Service.GetMessagesAsync(roomId, messageIds, token);
 
-        public static async UniTask<ChatMessageSendResult> SendMessageAsync(string roomId, string content,
+        public static UniTask<ChatMessageSendResult> SendMessageAsync(string roomId, string content,
             CancellationToken cancellationToken = default, string replyToMsgId = null) =>
-            JsonConvert.DeserializeObject<ChatMessageSendResult>(await Api.PostJsonAsync<string>(
-                $"/chat/rooms/{Id(roomId)}/messages",
-                JsonConvert.SerializeObject(new { content, contentType = "text", replyToMsgId }), cancellationToken));
+            Service.SendMessageAsync(roomId, content, cancellationToken, replyToMsgId);
 
-        // The sender only.
-        public static async UniTask<ChatMessageEditResult> EditMessageAsync(string roomId, string messageId,
+        public static UniTask<ChatMessageEditResult> EditMessageAsync(string roomId, string messageId,
             string content, CancellationToken cancellationToken = default) =>
-            JsonConvert.DeserializeObject<ChatMessageEditResult>(await Api.PatchJsonAsync<string>(
-                $"/chat/rooms/{Id(roomId)}/messages/{Id(messageId)}",
-                JsonConvert.SerializeObject(new { content }), cancellationToken));
+            Service.EditMessageAsync(roomId, messageId, content, cancellationToken);
 
-        // The sender only; the message stays in the history as deleted.
         public static UniTask DeleteMessageAsync(string roomId, string messageId,
             CancellationToken cancellationToken = default) =>
-            Api.DeleteAsync<string>($"/chat/rooms/{Id(roomId)}/messages/{Id(messageId)}",
-                cancellationToken: cancellationToken);
+            Service.DeleteMessageAsync(roomId, messageId, cancellationToken);
     }
 }

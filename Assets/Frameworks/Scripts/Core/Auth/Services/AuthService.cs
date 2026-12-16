@@ -1,3 +1,4 @@
+using Frameworks.Scripts.Core.Profile;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -32,21 +33,32 @@ namespace Frameworks.Scripts.Core.Auth.Services
     public class AuthService: Singleton<AuthService>
     {
         private const string RefreshTokenFile = "refresh-token";
-        private readonly string _baseUrl;
+        private readonly string _restfulUrl;
+        private readonly string _grpcUrl;
+        private readonly BackendTransport _transport;
         private readonly Uri _authBaseUri;
         private readonly RestApiClient _authClient;
 
         // Tokens plus the gameplay profile. PlayerId/Name are set once the API client is ready.
         public PlayerSession PlayerSession { get; private set; }
-        public BackendApiClient ApiClient { get; private set; }
+        public BackendService ApiClient { get; private set; }
 
-        public AuthService() : this("http://localhost:17778/", "http://localhost:9999/")
+
+        public AuthService() : this("http://localhost:17778/",
+            "http://localhost:17779/",
+            "http://localhost:9999/", BackendTransport.Grpc)
         {
         }
 
-        public AuthService(string baseUrl, string authBaseUrl)
+        public AuthService(
+            string restfulUrl, 
+            string grpcUrl,
+            string authBaseUrl,
+            BackendTransport transport)
         {
-            _baseUrl = baseUrl;
+            _restfulUrl = restfulUrl;
+            _grpcUrl = grpcUrl;
+            _transport = transport;
             _authBaseUri = new Uri(authBaseUrl.TrimEnd('/') + "/");
             _authClient = new RestApiClient(authBaseUrl);
         }
@@ -205,8 +217,10 @@ namespace Frameworks.Scripts.Core.Auth.Services
 
         private async UniTask InitializeApiClientAsync(CancellationToken cancellationToken)
         {
-            var api = new BackendApiClient(
-                _baseUrl,
+            var api = new BackendService(
+                _restfulUrl,
+                _grpcUrl,
+                _transport,
                 () => PlayerSession?.AccessToken,
                 async cancellationToken =>
                 {
@@ -214,7 +228,16 @@ namespace Frameworks.Scripts.Core.Auth.Services
                 });
             // Creates the gameplay profile on first login; idempotent afterwards.
             var session = PlayerSession;
-            ApplyProfile(session, await api.PostJsonAsync<PlayerProfile>("/players/initial", "{}", cancellationToken));
+            try
+            {
+                ApplyProfile(session, await api.Players.InitializePlayerAsync(cancellationToken));
+            }
+            catch
+            {
+                api.Dispose();
+                throw;
+            }
+            ApiClient?.Dispose();
             ApiClient = api;
             try
             {
@@ -238,21 +261,21 @@ namespace Frameworks.Scripts.Core.Auth.Services
             var session = PlayerSession;
             if (!forceRefresh && !string.IsNullOrEmpty(session?.PlayerId))
                 return session;
-            var profile = await api.GetAsync<PlayerProfile>("/players/me/profile", cancellationToken: cancellationToken);
+            var profile = await api.Players.GetMyProfileAsync(cancellationToken);
             // Ignore the result if the player signed out or switched accounts meanwhile.
             if (ReferenceEquals(api, ApiClient) && ReferenceEquals(session, PlayerSession))
                 ApplyProfile(session, profile);
             return session;
         }
 
-        private static void ApplyProfile(PlayerSession session, PlayerProfile profile)
+        private static void ApplyProfile(PlayerSession session, PlayerProfileInfo profile)
         {
-            if (session == null || string.IsNullOrEmpty(profile?.id))
+            if (session == null || string.IsNullOrEmpty(profile?.Id))
                 throw new InvalidOperationException("The backend returned an incomplete player profile.");
-            session.PlayerId = profile.id;
-            session.Name = profile.name;
-            session.AvatarId = profile.avatarId;
-            session.BackgroundId = profile.backgroundId;
+            session.PlayerId = profile.Id;
+            session.Name = profile.Name;
+            session.AvatarId = profile.AvatarId;
+            session.BackgroundId = profile.BackgroundId;
         }
 
         public async UniTask<TokenResponse> RestoreSession(
@@ -279,21 +302,12 @@ namespace Frameworks.Scripts.Core.Auth.Services
             }
         }
 
-        // Response body of /players/initial and /players/me/profile.
-        [Serializable]
-        private sealed class PlayerProfile
-        {
-            public string id;
-            public string name;
-            public string avatarId;
-            public string backgroundId;
-        }
-
         public void Logout()
         {
             // Local logout only; this does not revoke the session on the GoTrue server.
             SimpleStorage.Remove(RefreshTokenFile);
             PlayerSession = null;
+            ApiClient?.Dispose();
             ApiClient = null;
             SignedOut?.Invoke();
         }

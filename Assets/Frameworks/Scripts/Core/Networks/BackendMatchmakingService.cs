@@ -220,7 +220,7 @@ namespace Frameworks.Scripts.Core.Networks
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             try
             {
-                await PostCancelTicketAsync(ticketId, timeout.Token);
+                await Api.CancelTicketAsync(ticketId, timeout.Token);
             }
             catch (Exception exception)
             {
@@ -234,18 +234,17 @@ namespace Frameworks.Scripts.Core.Networks
             var values = JObject.Parse(UnityEngine.JsonUtility.ToJson(matchData)).Properties().ToDictionary(field => field.Name,
                 field => field.Value.Type is JTokenType.String or JTokenType.Null
                     ? field.Value.Value<string>() : field.Value.ToString(Formatting.None));
-            var payload = JsonConvert.SerializeObject(new { matchData = values });
-            var ticket = await Api.PostJsonAsync<EnqueueResponse>("/matchmaking/enqueue", payload, cancellationToken);
-            if (!Guid.TryParse(ticket.ticketId, out var ticketId) || ticketId == Guid.Empty)
+            var id = await Api.EnqueueAsync(values, cancellationToken);
+            if (!Guid.TryParse(id, out var ticketId) || ticketId == Guid.Empty)
                 throw new InvalidOperationException("The backend returned an invalid matchmaking ticket ID.");
             return ticketId;
         }
 
-        public async UniTask<MatchConnection> GetTicketAsync(Guid ticketId, CancellationToken cancellationToken = default) =>
-            JsonConvert.DeserializeObject<MatchConnection>(await Api.GetAsync<string>($"/matchmaking/{ticketId:D}", cancellationToken: cancellationToken));
+        public UniTask<MatchConnection> GetTicketAsync(Guid ticketId, CancellationToken cancellationToken = default) =>
+            Api.GetTicketAsync(ticketId, cancellationToken);
 
-        public async UniTask<MatchConnection> ConfirmTicketAsync(Guid ticketId, CancellationToken cancellationToken = default) =>
-            JsonConvert.DeserializeObject<MatchConnection>(await Api.PostJsonAsync<string>($"/matchmake/{ticketId:D}/confirm", "{}", cancellationToken));
+        public UniTask<MatchConnection> ConfirmTicketAsync(Guid ticketId, CancellationToken cancellationToken = default) =>
+            Api.ConfirmTicketAsync(ticketId, cancellationToken);
 
         public async UniTask CancelTicketAsync(Guid ticketId, CancellationToken cancellationToken = default)
         {
@@ -255,20 +254,11 @@ namespace Frameworks.Scripts.Core.Networks
                 await CancelMatchmakingAsync();
                 return;
             }
-            await PostCancelTicketAsync(ticketId, cancellationToken);
+            await Api.CancelTicketAsync(ticketId, cancellationToken);
         }
 
-        private async UniTask<MatchConnection> PostCancelTicketAsync(Guid ticketId, CancellationToken cancellationToken) =>
-            JsonConvert.DeserializeObject<MatchConnection>(await Api.PostJsonAsync<string>($"/matchmake/{ticketId:D}/cancel", "{}", cancellationToken));
-
-        private static BackendApiClient Api => AuthService.Instance.ApiClient
+        private static IMatchmakingApi Api => AuthService.Instance.ApiClient?.Matchmaking
             ?? throw new InvalidOperationException("Sign in before starting matchmaking.");
-
-        [Serializable]
-        private struct EnqueueResponse
-        {
-            public string ticketId;
-        }
 
         [Serializable]
         public struct MatchConnection

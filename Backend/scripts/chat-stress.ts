@@ -1,6 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 const env = process.env;
+const transport = env.CHAT_TRANSPORT ?? "rest";
+if (transport !== "rest" && transport !== "grpc") throw Error("CHAT_TRANSPORT must be rest or grpc");
+const grpc = transport === "grpc" ? await import("./chat-grpc.ts") : undefined;
 function number(key: string, fallback: number, min = 1) {
   const value = Number(env[key] ?? fallback);
   if (!Number.isSafeInteger(value) || value < min) throw Error(`${key} must be an integer >= ${min}`);
@@ -38,6 +41,7 @@ type Room = { id: string; lastMessage?: Message; lastSeenMessageSeqId: number };
 class Player {
   index: number;
   token = "";
+  rpc?: ReturnType<typeof import("./chat-grpc.ts").grpcPlayer>;
   id = "";
   room = "";
   seen = 0;
@@ -54,10 +58,15 @@ class Player {
     this.index = index;
   }
 
-  async request<T>(op: string, path: string, body?: object, optional = false): Promise<T> {
+  async request<T>(op: string, path: string, body?: object): Promise<T> {
     const since = performance.now();
     const login = op === "auth";
     try {
+      if (this.rpc) return await this.rpc.request(op, body ?? {}, this.room);
+      if (op === "direct") {
+        path += "/" + (body as {playerId: string}).playerId;
+        body = undefined;
+      }
       const response = await fetch((login ? auth : api) + path, {
         method: body ? "POST" : "GET",
         headers: {
@@ -69,7 +78,7 @@ class Player {
         signal: AbortSignal.timeout(15000),
       });
       const text = await response.text();
-      if (optional && response.status === 404) return null as T;
+      if (op === "direct" && response.status === 404) return null as T;
       if (!response.ok) throw Error("HTTP " + response.status);
       return text ? JSON.parse(text) : null;
     } catch (error) {
@@ -85,6 +94,7 @@ class Player {
       signup ? "/signup" : "/token?grant_type=password", { email, password });
     if (!session.access_token) throw Error("No access token. Check email confirmation.");
     this.token = session.access_token;
+    this.rpc = grpc?.grpcPlayer(this.token);
     this.id = (await this.request<{id: string}>("initial", "/players/initial", {})).id;
     if (!this.id) throw Error("Missing player ID");
     this.known.add(this.id);
@@ -92,17 +102,33 @@ class Player {
     const since = performance.now();
     const timer = setTimeout(() => this.stop.abort(), 15000);
     try {
-      const response = await fetch(api + "/chat/events", {
-        headers: { Authorization: "Bearer " + this.token, Accept: "text/event-stream" },
-        signal: this.stop.signal,
-        redirect: "error",
-      });
-      if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("text/event-stream"))
-        throw Error("events HTTP " + response.status);
+      if (this.rpc) {
+        const ready = Promise.withResolvers<void>();
+        let subscribed = false;
+        this.stream = this.rpc.listen(this.stop.signal, event => {
+          if (event.kind === "subscribed") {
+            subscribed = true;
+            ready.resolve();
+          }
+          this.onEvent(event);
+        }).catch(error => {
+          if (!subscribed) ready.reject(this.stop.signal.aborted ? Error("events subscription timed out") : error);
+          else if (!this.stop.signal.aborted) fail(error);
+        });
+        await ready.promise;
+      } else {
+        const response = await fetch(api + "/chat/events", {
+          headers: { Authorization: "Bearer " + this.token, Accept: "text/event-stream" },
+          signal: this.stop.signal,
+          redirect: "error",
+        });
+        if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("text/event-stream"))
+          throw Error("events HTTP " + response.status);
+        this.stream = this.listen(response.body).catch(error => {
+          if (!this.stop.signal.aborted) fail(error);
+        });
+      }
       record("events open", since);
-      this.stream = this.listen(response.body).catch(error => {
-        if (!this.stop.signal.aborted) fail(error);
-      });
     } finally {
       clearTimeout(timer);
     }
@@ -117,18 +143,21 @@ class Player {
       buffer = lines.pop()!;
       for (const line of lines) {
         if (!line.startsWith("data:")) continue;
-        const event = JSON.parse(line.slice(5));
-        if (event.kind !== "new" || event.roomId !== this.room || !event.message) continue;
-        const msg: Message = event.message;
-        if (msg.senderId === this.id) this.seen = Math.max(this.seen, msg.seqId);
-        else {
-          this.peerLookup ??= this.resolve([msg]).catch(fail);
-          if (this.expected.has(msg.content)) this.received.add(msg.content);
-          this.markSeen(msg.seqId);
-        }
+        this.onEvent(JSON.parse(line.slice(5)));
       }
     }
     throw Error("events disconnected");
+  }
+
+  onEvent(event: { kind: string; roomId: string; message?: Message }) {
+    if (event.kind !== "new" || event.roomId !== this.room || !event.message) return;
+    const msg: Message = event.message;
+    if (msg.senderId === this.id) this.seen = Math.max(this.seen, msg.seqId);
+    else {
+      this.peerLookup ??= this.resolve([msg]).catch(fail);
+      if (this.expected.has(msg.content)) this.received.add(msg.content);
+      this.markSeen(msg.seqId);
+    }
   }
 
   markSeen(seq: number) {
@@ -199,7 +228,7 @@ async function pair(index: number) {
   const a = new Player(index * 2 + 1), b = new Player(index * 2 + 2);
   try {
     await both([a.connect(), b.connect()]);
-    const room = await a.request<Room | null>("direct", "/chat/rooms/direct/" + b.id, undefined, true)
+    const room = await a.request<Room | null>("direct", "/chat/rooms/direct", { playerId: b.id })
       ?? await a.request<Room>("create", "/chat/rooms/direct", { playerId: b.id });
     await both([a.open(room.id), b.open(room.id)]);
     await both([a.send(b), b.send(a)]);
@@ -214,6 +243,8 @@ async function pair(index: number) {
     a.stop.abort();
     b.stop.abort();
     await Promise.all([a.stream, b.stream, a.saving, b.saving, a.peerLookup, b.peerLookup]);
+    a.rpc?.close();
+    b.rpc?.close();
   }
 }
 
@@ -225,7 +256,7 @@ console.table([...timings].map(([operation, values]) => {
   const percentile = (p: number) => Math.round(values[Math.ceil(values.length * p) - 1]);
   return { operation, calls: values.length, p50_ms: percentile(.5), p95_ms: percentile(.95), p99_ms: percentile(.99) };
 }));
-console.log({ completedPairs: completed, planned: users * messages, sent, delivered,
+console.log({ transport, completedPairs: completed, planned: users * messages, sent, delivered,
   seconds: +seconds.toFixed(2), sendsPerSecond: +(sent / seconds).toFixed(2) });
 if (errors.size) console.error(Object.fromEntries(errors));
 if (errors.size || sent !== users * messages || delivered !== sent) process.exitCode = 1;

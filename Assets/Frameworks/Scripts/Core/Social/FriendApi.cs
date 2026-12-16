@@ -69,92 +69,48 @@ namespace Frameworks.Scripts.Core.Social
         // Limit of a request message and of a friend note, as enforced by the backend.
         public const int MaxTextLength = 200;
 
-        private static BackendApiClient Api =>
-            AuthService.Instance.ApiClient ?? throw new InvalidOperationException("Sign in before using friends.");
+        public static IFriendApi Service => AuthService.Instance.ApiClient?.Friends
+            ?? throw new InvalidOperationException("Sign in before using friends.");
 
         // message is optional (at most MaxTextLength characters).
         // Returns the new request's ID.
-        public static async UniTask<string> SendRequestAsync(string receiverId, string message = null,
-            CancellationToken cancellationToken = default)
-        {
-            var json = await Api.PostJsonAsync<string>("/friends/requests",
-                JsonConvert.SerializeObject(new { receiverId, message }), cancellationToken);
-            return (string)JObject.Parse(json)["id"];
-        }
+        public static UniTask<string> SendRequestAsync(string receiverId, string message = null,
+            CancellationToken cancellationToken = default) =>
+            Service.SendRequestAsync(receiverId, message, cancellationToken);
 
-        // One page of requests. status: pending (default), accepted, rejected, cancelled or all.
-        // sort: FriendSorts.Newest (default) or Oldest.
-        // cursor: null for the first page, then the previous page's NextCursor. limit 0 means the server default.
-        public static async UniTask<PageResult<FriendRequestInfo>> ListRequestsAsync(FriendRequestDirection direction,
+        public static UniTask<PageResult<FriendRequestInfo>> ListRequestsAsync(FriendRequestDirection direction,
             string status = "pending", string cursor = null, int limit = 0, string sort = null,
-            CancellationToken cancellationToken = default)
-        {
-            var query = new Dictionary<string, string>
-            {
-                ["direction"] = direction == FriendRequestDirection.Sent ? "sent" : "received",
-                ["status"] = status
-            };
-            var json = await Api.GetAsync<string>("/friends/requests",
-                queryParams: PageQuery.With(query, cursor, limit, sort), cancellationToken: cancellationToken);
-            return PageResult<FriendRequestInfo>.Parse(json);
-        }
+            CancellationToken cancellationToken = default) =>
+            Service.ListRequestsAsync(direction, status, cursor, limit, sort, cancellationToken);
 
         public static UniTask AcceptRequestAsync(string requestId, CancellationToken cancellationToken = default) =>
-            Api.PostJsonAsync<string>($"/friends/requests/{Uri.EscapeDataString(requestId)}/accept", "{}",
-                cancellationToken);
+            Service.AcceptRequestAsync(requestId, cancellationToken);
 
         public static UniTask RejectRequestAsync(string requestId, CancellationToken cancellationToken = default) =>
-            Api.PostJsonAsync<string>($"/friends/requests/{Uri.EscapeDataString(requestId)}/reject", "{}",
-                cancellationToken);
+            Service.RejectRequestAsync(requestId, cancellationToken);
 
         public static UniTask CancelRequestAsync(string requestId, CancellationToken cancellationToken = default) =>
-            Api.PostJsonAsync<string>($"/friends/requests/{Uri.EscapeDataString(requestId)}/cancel", "{}",
-                cancellationToken);
+            Service.CancelRequestAsync(requestId, cancellationToken);
 
-        // One page of the caller's friends, or another player's when playerId is set.
-        // sort: FriendSorts.Name (default) or Recent.
-        public static async UniTask<PageResult<FriendInfo>> ListFriendsAsync(string playerId = null,
-            string cursor = null, int limit = 0, string sort = null, CancellationToken cancellationToken = default)
-        {
-            var url = string.IsNullOrEmpty(playerId)
-                ? "/friends"
-                : $"/players/{Uri.EscapeDataString(playerId)}/friends";
-            var json = await Api.GetAsync<string>(url, queryParams: PageQuery.With(null, cursor, limit, sort),
-                cancellationToken: cancellationToken);
-            return PageResult<FriendInfo>.Parse(json);
-        }
+        public static UniTask<PageResult<FriendInfo>> ListFriendsAsync(string playerId = null,
+            string cursor = null, int limit = 0, string sort = null, CancellationToken cancellationToken = default) =>
+            Service.ListFriendsAsync(playerId, cursor, limit, sort, cancellationToken);
 
-        // Sets the player's private note about a friend; null or empty clears it.
         public static UniTask SetNoteAsync(string friendId, string note, CancellationToken cancellationToken = default) =>
-            Api.PutAsync<NoteBody, string>($"/friends/{Uri.EscapeDataString(friendId)}/note",
-                new NoteBody { note = note ?? string.Empty }, cancellationToken: cancellationToken);
-
-        [Serializable]
-        private struct NoteBody
-        {
-            public string note;
-        }
+            Service.SetNoteAsync(friendId, note, cancellationToken);
 
         public static UniTask RemoveFriendAsync(string friendId, CancellationToken cancellationToken = default) =>
-            Api.DeleteAsync<string>($"/friends/{Uri.EscapeDataString(friendId)}",
-                cancellationToken: cancellationToken);
+            Service.RemoveFriendAsync(friendId, cancellationToken);
 
-        // One page of blocked players. sort: FriendSorts.Recent (most recently blocked first, default) or Name.
-        public static async UniTask<PageResult<BlockedPlayerInfo>> ListBlockedAsync(string cursor = null,
-            int limit = 0, string sort = null, CancellationToken cancellationToken = default)
-        {
-            var json = await Api.GetAsync<string>("/blocks", queryParams: PageQuery.With(null, cursor, limit, sort),
-                cancellationToken: cancellationToken);
-            return PageResult<BlockedPlayerInfo>.Parse(json);
-        }
+        public static UniTask<PageResult<BlockedPlayerInfo>> ListBlockedAsync(string cursor = null,
+            int limit = 0, string sort = null, CancellationToken cancellationToken = default) =>
+            Service.ListBlockedAsync(cursor, limit, sort, cancellationToken);
 
-        // Also removes the friendship and pending requests between the two players.
         public static UniTask BlockAsync(string playerId, CancellationToken cancellationToken = default) =>
-            Api.PostJsonAsync<string>("/blocks", JsonConvert.SerializeObject(new { playerId }), cancellationToken);
+            Service.BlockAsync(playerId, cancellationToken);
 
         public static UniTask UnblockAsync(string playerId, CancellationToken cancellationToken = default) =>
-            Api.DeleteAsync<string>($"/blocks/{Uri.EscapeDataString(playerId)}",
-                cancellationToken: cancellationToken);
+            Service.UnblockAsync(playerId, cancellationToken);
 
         // A message for the player: the problem "detail" the backend sent, or a generic one.
         public static string DescribeError(Exception exception)

@@ -57,7 +57,7 @@ for (const drop of [false, true]) {
       const url = "http://127.0.0.1:" + address.port;
       const child = spawn(process.execPath, ["chat-stress.ts"], {
         cwd: import.meta.dirname, timeout: 12000, windowsHide: true,
-        env: { ...process.env, CHAT_AUTH:url, CHAT_API:url, SIGNUP:drop?"0":"1",
+        env: { ...process.env, CHAT_TRANSPORT:"rest", CHAT_AUTH:url, CHAT_API:url, SIGNUP:drop?"0":"1",
           CHAT_PASSWORD:"mock", USERS:"2", MESSAGES:"3", INTERVAL_MS:"10" }
       });
       let output = "";

@@ -9,6 +9,19 @@ using Newtonsoft.Json.Linq;
 
 namespace Frameworks.Scripts.Core.Social
 {
+    public sealed class GroupRoles
+    {
+        public string[] Roles { get; set; }
+        public string OwnerRole { get; set; }
+        public string AdminRole { get; set; }
+        public string MemberRole { get; set; }
+    }
+
+    public sealed class GroupActions
+    {
+        public string[] Actions { get; set; }
+    }
+
     // A group as returned by /groups. Timestamps are Unix milliseconds.
     public sealed class GroupInfo
     {
@@ -97,7 +110,7 @@ namespace Frameworks.Scripts.Core.Social
         public static bool CanManage(string role) => role is Owner or Admin;
     }
 
-    // Client for the backend group API (REST /groups). Errors are RestApiException; use FriendApi.DescribeError.
+    // Client for the backend group API. Errors are RestApiException; use FriendApi.DescribeError.
     public static class GroupApi
     {
         public const int NameMinLength = 3;
@@ -105,10 +118,8 @@ namespace Frameworks.Scripts.Core.Social
         public const int DescriptionMaxLength = 500;
         public const int MessageMaxLength = 200;
 
-        private static BackendApiClient Api =>
-            AuthService.Instance.ApiClient ?? throw new InvalidOperationException("Sign in before using groups.");
-
-        private static string Id(string id) => Uri.EscapeDataString(id);
+        public static IGroupApi Service => AuthService.Instance.ApiClient?.Groups
+            ?? throw new InvalidOperationException("Sign in before using groups.");
 
         private static readonly R3.Subject<R3.Unit> ChangedSubject = new();
 
@@ -117,150 +128,93 @@ namespace Frameworks.Scripts.Core.Social
 
         public static void NotifyChanged() => ChangedSubject.OnNext(R3.Unit.Default);
 
-        // ---- Groups ----
+        public static UniTask<GroupRoles> GetRolesAsync(CancellationToken cancellationToken = default) =>
+            Service.GetRolesAsync(cancellationToken);
 
-        // Returns the new group's ID; the caller becomes its owner.
-        // visibility: GroupVisibility.Public or Private; null lets the server use Public.
-        public static async UniTask<string> CreateGroupAsync(string name, string description,
-            string visibility = null, CancellationToken cancellationToken = default)
-        {
-            var body = new JObject { ["name"] = name, ["description"] = description };
-            if (visibility != null) body["visibility"] = visibility;
-            return ReadId(await Api.PostJsonAsync<string>("/groups", body.ToString(Formatting.None),
-                cancellationToken));
-        }
+        public static UniTask<GroupActions> GetActionsAsync(CancellationToken cancellationToken = default) =>
+            Service.GetActionsAsync(cancellationToken);
 
-        // Every list call returns one page: cursor is null for the first page, then the previous page's
-        // NextCursor; limit 0 means the server default (20).
+        public static UniTask<string> CreateGroupAsync(string name, string description,
+            string visibility = null, CancellationToken cancellationToken = default) =>
+            Service.CreateGroupAsync(name, description, visibility, cancellationToken);
 
-        // Matches public groups by name terms, fragments, or a group ID. An empty query lists public groups.
-        // sort: GroupSorts.Name (default) or Newest.
-        public static async UniTask<PageResult<GroupInfo>> SearchGroupsAsync(string query, string cursor = null,
-            int limit = 0, string sort = null, CancellationToken cancellationToken = default)
-        {
-            var parameters = string.IsNullOrWhiteSpace(query)
-                ? null
-                : new Dictionary<string, string> { ["q"] = query.Trim() };
-            return await GetPageAsync<GroupInfo>("/groups", PageQuery.With(parameters, cursor, limit, sort),
-                cancellationToken);
-        }
+        public static UniTask<PageResult<GroupInfo>> SearchGroupsAsync(string query, string cursor = null,
+            int limit = 0, string sort = null, CancellationToken cancellationToken = default) =>
+            Service.SearchGroupsAsync(query, cursor, limit, sort, cancellationToken);
 
-        // The caller's groups (with MyRole). sort: GroupSorts.Joined (default), Recent or Name.
         public static UniTask<PageResult<GroupInfo>> ListMyGroupsAsync(string cursor = null, int limit = 0,
             string sort = null, CancellationToken cancellationToken = default) =>
-            GetPageAsync<GroupInfo>("/groups/mine", PageQuery.With(null, cursor, limit, sort), cancellationToken);
+            Service.ListMyGroupsAsync(cursor, limit, sort, cancellationToken);
 
-        // MyRole is the caller's role, null when not a member.
-        public static async UniTask<GroupInfo> GetGroupAsync(string groupId, CancellationToken cancellationToken = default) =>
-            JsonConvert.DeserializeObject<GroupInfo>(
-                await Api.GetAsync<string>($"/groups/{Id(groupId)}", cancellationToken: cancellationToken));
+        public static UniTask<GroupInfo> GetGroupAsync(string groupId, CancellationToken cancellationToken = default) =>
+            Service.GetGroupAsync(groupId, cancellationToken);
 
-        // Null keeps the current value.
-        // Null fields are left unchanged.
         public static UniTask UpdateGroupAsync(string groupId, string name, string description,
-            string visibility = null, CancellationToken cancellationToken = default)
-        {
-            var body = new JObject();
-            if (name != null) body["name"] = name;
-            if (description != null) body["description"] = description;
-            if (visibility != null) body["visibility"] = visibility;
-            return Api.PatchJsonAsync<string>($"/groups/{Id(groupId)}", body.ToString(Formatting.None),
-                cancellationToken);
-        }
+            string visibility = null, CancellationToken cancellationToken = default) =>
+            Service.UpdateGroupAsync(groupId, name, description, visibility, cancellationToken);
 
         public static UniTask DeleteGroupAsync(string groupId, CancellationToken cancellationToken = default) =>
-            Api.DeleteAsync<string>($"/groups/{Id(groupId)}", cancellationToken: cancellationToken);
+            Service.DeleteGroupAsync(groupId, cancellationToken);
 
-        // ---- Members ----
-
-        // sort: GroupSorts.Role (owner, admins, members; each by join time; default), Name or Joined.
         public static UniTask<PageResult<GroupMemberInfo>> ListMembersAsync(string groupId, string cursor = null,
             int limit = 0, string sort = null, CancellationToken cancellationToken = default) =>
-            GetPageAsync<GroupMemberInfo>($"/groups/{Id(groupId)}/members",
-                PageQuery.With(null, cursor, limit, sort), cancellationToken);
+            Service.ListMembersAsync(groupId, cursor, limit, sort, cancellationToken);
 
         public static UniTask LeaveGroupAsync(string groupId, CancellationToken cancellationToken = default) =>
-            Api.PostJsonAsync<string>($"/groups/{Id(groupId)}/leave", "{}", cancellationToken);
+            Service.LeaveGroupAsync(groupId, cancellationToken);
 
         public static UniTask RemoveMemberAsync(string groupId, string playerId,
             CancellationToken cancellationToken = default) =>
-            Api.DeleteAsync<string>($"/groups/{Id(groupId)}/members/{Id(playerId)}",
-                cancellationToken: cancellationToken);
+            Service.RemoveMemberAsync(groupId, playerId, cancellationToken);
 
-        // role: Admin or Member.
         public static UniTask SetMemberRoleAsync(string groupId, string playerId, string role,
             CancellationToken cancellationToken = default) =>
-            Api.PutJsonAsync<string>($"/groups/{Id(groupId)}/members/{Id(playerId)}/role",
-                JsonConvert.SerializeObject(new { role }), cancellationToken);
+            Service.SetMemberRoleAsync(groupId, playerId, role, cancellationToken);
 
         public static UniTask TransferOwnershipAsync(string groupId, string playerId,
             CancellationToken cancellationToken = default) =>
-            Api.PostJsonAsync<string>($"/groups/{Id(groupId)}/transfer",
-                JsonConvert.SerializeObject(new { playerId }), cancellationToken);
+            Service.TransferOwnershipAsync(groupId, playerId, cancellationToken);
 
-        // ---- Invitations ----
-
-        // role: Admin or Member (only the owner can invite admins). Returns the invitation's ID.
-        public static async UniTask<string> InviteAsync(string groupId, string inviteeId, string role,
+        public static UniTask<string> InviteAsync(string groupId, string inviteeId, string role,
             string message, CancellationToken cancellationToken = default) =>
-            ReadId(await Api.PostJsonAsync<string>($"/groups/{Id(groupId)}/invitations",
-                JsonConvert.SerializeObject(new { inviteeId, role, message }), cancellationToken));
+            Service.InviteAsync(groupId, inviteeId, role, message, cancellationToken);
 
-        // Pending invitations of a group (owner or admin), newest first.
         public static UniTask<PageResult<GroupInvitationInfo>> ListGroupInvitationsAsync(string groupId,
             string cursor = null, int limit = 0, CancellationToken cancellationToken = default) =>
-            GetPageAsync<GroupInvitationInfo>($"/groups/{Id(groupId)}/invitations",
-                PageQuery.With(null, cursor, limit), cancellationToken);
+            Service.ListGroupInvitationsAsync(groupId, cursor, limit, cancellationToken);
 
-        // Pending invitations the caller received, newest first.
         public static UniTask<PageResult<GroupInvitationInfo>> ListMyInvitationsAsync(string cursor = null,
             int limit = 0, CancellationToken cancellationToken = default) =>
-            GetPageAsync<GroupInvitationInfo>("/groups/invitations", PageQuery.With(null, cursor, limit),
-                cancellationToken);
+            Service.ListMyInvitationsAsync(cursor, limit, cancellationToken);
 
         public static UniTask AcceptInvitationAsync(string invitationId, CancellationToken cancellationToken = default) =>
-            Api.PostJsonAsync<string>($"/groups/invitations/{Id(invitationId)}/accept", "{}", cancellationToken);
+            Service.AcceptInvitationAsync(invitationId, cancellationToken);
 
         public static UniTask RejectInvitationAsync(string invitationId, CancellationToken cancellationToken = default) =>
-            Api.PostJsonAsync<string>($"/groups/invitations/{Id(invitationId)}/reject", "{}", cancellationToken);
+            Service.RejectInvitationAsync(invitationId, cancellationToken);
 
         public static UniTask CancelInvitationAsync(string invitationId, CancellationToken cancellationToken = default) =>
-            Api.PostJsonAsync<string>($"/groups/invitations/{Id(invitationId)}/cancel", "{}", cancellationToken);
+            Service.CancelInvitationAsync(invitationId, cancellationToken);
 
-        // ---- Join requests ----
-
-        // Returns the join request's ID.
-        public static async UniTask<string> RequestToJoinAsync(string groupId, string message,
+        public static UniTask<string> RequestToJoinAsync(string groupId, string message,
             CancellationToken cancellationToken = default) =>
-            ReadId(await Api.PostJsonAsync<string>($"/groups/{Id(groupId)}/join-requests",
-                JsonConvert.SerializeObject(new { message }), cancellationToken));
+            Service.RequestToJoinAsync(groupId, message, cancellationToken);
 
-        // Pending join requests of a group (owner or admin), newest first.
         public static UniTask<PageResult<GroupJoinRequestInfo>> ListGroupJoinRequestsAsync(string groupId,
             string cursor = null, int limit = 0, CancellationToken cancellationToken = default) =>
-            GetPageAsync<GroupJoinRequestInfo>($"/groups/{Id(groupId)}/join-requests",
-                PageQuery.With(null, cursor, limit), cancellationToken);
+            Service.ListGroupJoinRequestsAsync(groupId, cursor, limit, cancellationToken);
 
-        // Pending join requests the caller sent, newest first.
         public static UniTask<PageResult<GroupJoinRequestInfo>> ListMyJoinRequestsAsync(string cursor = null,
             int limit = 0, CancellationToken cancellationToken = default) =>
-            GetPageAsync<GroupJoinRequestInfo>("/groups/join-requests", PageQuery.With(null, cursor, limit),
-                cancellationToken);
+            Service.ListMyJoinRequestsAsync(cursor, limit, cancellationToken);
 
         public static UniTask AcceptJoinRequestAsync(string requestId, CancellationToken cancellationToken = default) =>
-            Api.PostJsonAsync<string>($"/groups/join-requests/{Id(requestId)}/accept", "{}", cancellationToken);
+            Service.AcceptJoinRequestAsync(requestId, cancellationToken);
 
         public static UniTask RejectJoinRequestAsync(string requestId, CancellationToken cancellationToken = default) =>
-            Api.PostJsonAsync<string>($"/groups/join-requests/{Id(requestId)}/reject", "{}", cancellationToken);
+            Service.RejectJoinRequestAsync(requestId, cancellationToken);
 
         public static UniTask CancelJoinRequestAsync(string requestId, CancellationToken cancellationToken = default) =>
-            Api.PostJsonAsync<string>($"/groups/join-requests/{Id(requestId)}/cancel", "{}", cancellationToken);
-
-        private static string ReadId(string json) => (string)JObject.Parse(json)["id"];
-
-        private static async UniTask<PageResult<T>> GetPageAsync<T>(string url, Dictionary<string, string> query,
-            CancellationToken cancellationToken) =>
-            PageResult<T>.Parse(await Api.GetAsync<string>(url, queryParams: query,
-                cancellationToken: cancellationToken));
+            Service.CancelJoinRequestAsync(requestId, cancellationToken);
     }
 }

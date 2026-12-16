@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Threading;
@@ -14,11 +14,11 @@ namespace Frameworks.Scripts.Core.Auth.Services
         private Func<string> GetAccessTokenFunc { get; }
         
         public BackendApiClient(
-            string baseUrl, 
+            string baseUrl,
             Func<string> getAccessTokenFunc,
             Func<CancellationToken, UniTask> refreshTokenFunc,
-            Dictionary<string, string> defaultHeaders = null) 
-            : base(baseUrl, defaultHeaders)
+            Dictionary<string, string> defaultHeaders = null)
+            : base(baseUrl,defaultHeaders)
         {
             RefreshTokenFunc = refreshTokenFunc;
             GetAccessTokenFunc = getAccessTokenFunc;

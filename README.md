@@ -99,6 +99,25 @@ If a host port is unavailable, set `REST_API_HOST_PORT`, `GRPC_API_HOST_PORT`, o
 
 For desktop OAuth, enable Google or GitHub in [`compose.yaml`](compose.yaml) using the corresponding `GOTRUE_EXTERNAL_*_ENABLED`, `GOTRUE_EXTERNAL_*_CLIENT_ID`, and `GOTRUE_EXTERNAL_*_SECRET` environment variables. Register `http://localhost:9999/callback` with the provider. To use an OAuth-only login screen, set `GOTRUE_EXTERNAL_EMAIL_ENABLED=false` and enable at least one desktop OAuth provider.
 
+## Unity gameplay API transport
+
+REST is the default. To use the local HTTP/2 server, set the address before login or automatic session restore.
+
+```csharp
+AuthService.Instance.GrpcUrl = "http://localhost:17779";
+```
+
+Set `GrpcUrl` to `null` before the next login to return to REST. Use HTTPS outside local development. WebGL players use REST. GoTrue authentication stays on HTTP in both modes.
+
+After login, `AuthService.Instance.ApiClient` exposes `Players`, `Friends`, `Groups`, `Chat`, and `Matchmaking` through shared interfaces. Existing static API calls use the same selection. The gRPC clients share one channel per session, including the chat event stream.
+
+The source contracts live in `Backend/GrcpAPI/<service>/Dtos`. On Windows, restore the backend with the .NET 10 SDK to install Grpc.Tools 2.64.0, then regenerate and commit the Unity sources after changing a contract.
+
+```powershell
+dotnet restore Backend/GrcpAPI/GrcpAPI.csproj
+./Tools/GenerateUnityGrpc.ps1
+```
+
 ## Unity UI plugins
 
 Install these separately after cloning. Git ignores local imports under `Assets/Plugins/`.
@@ -128,6 +147,16 @@ Install these separately after cloning. Git ignores local imports under `Assets/
 
 ### Chat stress client
 
+The same paired-player flow runs over REST with SSE (default) or gRPC with server streaming. Both use GoTrue over HTTP. To test gRPC, install the Node dependencies and select the transport before running the commands below.
+
+```powershell
+npm ci --prefix Backend/scripts
+$env:CHAT_TRANSPORT = "grpc"
+$env:CHAT_GRPC = "http://localhost:17779"
+```
+
+The client loads the server's Players and Chat protos directly. Each player waits for the gRPC `subscribed` event before loading rooms. To compare transports with the same accounts, set `CHAT_TRANSPORT` to `rest` and `SIGNUP` to `0` for the second run.
+
 Use Node.js 25 from the repository root against a disposable local stack. The first run creates numbered accounts such as `chat-load-1@example.com`. GoTrue must auto-confirm signups. Accounts, rooms, read receipts and messages persist.
 
 ```powershell
@@ -145,6 +174,6 @@ node Backend/scripts/chat-stress.ts
 
 Keep the password to reuse these accounts across sessions. Change `CHAT_PREFIX` (default `chat-load`) for a fresh cohort. Set `CHAT_AUTH` and `CHAT_API` to override the local GoTrue and REST URLs on ports 9999 and 17778. Use dedicated test services only.
 
-Each pair starts 100 ms apart (`RAMP_MS`). Each player initializes their profile, opens an SSE connection and loads the chat list. One player finds or creates the direct room. Both load history, resolve senders, fetch existing reactions, exchange text messages and coalesce seen updates. Defaults are 2 users (must be even), 10 sends each and 500 ms between a response and the next send. Runs should finish within the access token lifetime. The client does not refresh tokens or reconnect streams.
+Each pair starts 100 ms apart (`RAMP_MS`). Each player initializes their profile, opens the event stream and loads the chat list. One player finds or creates the direct room. Both load history, resolve senders, fetch existing reactions, exchange text messages and coalesce seen updates. Defaults are 2 users (must be even), 10 sends each and 500 ms between a response and the next send. Runs should finish within the access token lifetime. The client does not refresh tokens or reconnect streams.
 
-The report includes HTTP latency percentiles, successful sends per second over the whole run including setup, and unique peer deliveries. Errors or missing deliveries after a five-second grace period cause a nonzero exit. Run `node --test Backend/scripts/chat-stress.test.ts` for isolated mock tests.
+The report includes per-operation latency percentiles, successful sends per second over the whole run including setup, and unique peer deliveries. Errors or missing deliveries after a five-second grace period cause a nonzero exit. After installing dependencies, run `npm test --prefix Backend/scripts` for isolated REST and gRPC tests.
